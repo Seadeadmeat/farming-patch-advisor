@@ -7,6 +7,7 @@ import java.awt.FontMetrics;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import javax.inject.Inject;
 import net.runelite.api.coords.WorldPoint;
@@ -35,18 +36,40 @@ final class PatchTimerOverlay extends OverlayPanel
 	@Override
 	public Dimension render(Graphics2D graphics)
 	{
-		if (!config.showTimerOverlay() || timerManager.getTimers().isEmpty())
+		long benchmarkStart = BenchmarkProbe.begin();
+		boolean failed = false;
+		try
+		{
+			return renderMeasured(graphics);
+		}
+		catch (RuntimeException | Error ex)
+		{
+			failed = true;
+			throw ex;
+		}
+		finally
+		{
+			BenchmarkProbe.end(BenchmarkProbe.Metric.TIMER_OVERLAY, benchmarkStart, failed);
+		}
+	}
+
+	private Dimension renderMeasured(Graphics2D graphics)
+	{
+		if (!config.showTimerOverlay())
 		{
 			return null;
 		}
 
+		Collection<PatchTimer> timers = timerManager.getTimers();
+		if (timers.isEmpty()) { return null; }
 		Instant now = Instant.now();
-		int contentWidth = graphics.getFontMetrics().stringWidth("Farming Patch Timers");
+		FontMetrics metrics = graphics.getFontMetrics();
+		int contentWidth = metrics.stringWidth("Farming Patch Timers");
 		panelComponent.getChildren().add(TitleComponent.builder()
 			.text("Farming Patch Timers")
 			.build());
 
-		for (PatchTimer timer : timerManager.getTimers())
+		for (PatchTimer timer : timers)
 		{
 			boolean ready = !timer.isDead() && !timer.isDiseased() && !timer.isPicked()
 				&& !now.isBefore(timer.getReadyAt());
@@ -59,7 +82,6 @@ final class PatchTimerOverlay extends OverlayPanel
 			String remaining = timer.isDead() ? "DEAD" : timer.isDiseased() ? "DISEASED"
 				: timer.isPicked() ? "PICKED"
 				: ready ? "READY" : formatRemaining(Duration.between(now, timer.getReadyAt()));
-			FontMetrics metrics = graphics.getFontMetrics();
 			Color stateColor = stateColor(timer, now);
 			int combinedWidth = metrics.stringWidth(patch) + metrics.stringWidth(remaining) + 18;
 			if (combinedWidth <= MAX_CONTENT_WIDTH)
@@ -140,6 +162,11 @@ final class PatchTimerOverlay extends OverlayPanel
 		return lines;
 	}
 
+	private static String twoDigits(long value)
+	{
+		return value < 10 ? "0" + value : Long.toString(value);
+	}
+
 	static String formatRemaining(Duration duration)
 	{
 		long seconds = Math.max(0, duration.getSeconds());
@@ -149,12 +176,12 @@ final class PatchTimerOverlay extends OverlayPanel
 		long secs = seconds % 60;
 		if (days > 0)
 		{
-			return String.format("%dd %02d:%02d", days, hours, minutes);
+			return days + "d " + twoDigits(hours) + ":" + twoDigits(minutes);
 		}
 		if (hours > 0)
 		{
-			return String.format("%d:%02d:%02d", hours, minutes, secs);
+			return hours + ":" + twoDigits(minutes) + ":" + twoDigits(secs);
 		}
-		return String.format("%02d:%02d", minutes, secs);
+		return twoDigits(minutes) + ":" + twoDigits(secs);
 	}
 }

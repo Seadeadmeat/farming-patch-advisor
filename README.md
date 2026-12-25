@@ -1,6 +1,6 @@
 # Farming Patch Advisor
 
-Current version: **V1.11**. See [version history](CHANGELOG.md).
+Current version: **V1.15.2**. See [version history](CHANGELOG.md).
 
 ### Compost runs
 
@@ -93,3 +93,20 @@ For Jagex-account login in the development client, follow RuneLite's [Using Jage
 ## License
 
 BSD 2-Clause. See `LICENSE`.
+
+
+### Development benchmark (opt-in)
+
+Launch with `./gradlew run -Pbenchmark` (Windows: `.\gradlew.bat run -Pbenchmark`).
+The collapsible Developer benchmark section appears below the checklist only with this launcher flag.
+Select a scenario and duration, start the recording, then play manually. Stop early for a partial
+report, or wait for the capture to finish; export CSV/JSON into `.runelite/farming-patch-advisor/benchmarks`.
+Use **Compare CSV** with a complete prior capture of the same scenario and duration.
+
+Timing metrics are inclusive wall-clock durations, not CPU time, and nested timings overlap.
+Percentiles are calculated over the most recent 16,384 samples per metric (whole-capture counts,
+mean and max are retained). FPS is sampled on game ticks; process CPU and JVM heap are sampled
+approximately once per second, not attributed to this plugin alone. Use external graphics and JVM
+profiling for real frame times, allocation/GC and baseline versions without instrumentation.
+The normal production JAR contains only inactive hooks; recorder, report and benchmark panel are
+test-source classes. No input automation or network requests are added.

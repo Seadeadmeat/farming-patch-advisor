@@ -5,24 +5,25 @@ import javax.inject.Singleton;
 @Singleton
 final class FarmRunFilterState
 {
-	private FarmRunFilter selected = FarmRunFilter.ALL;
+	private volatile FarmRunFilter selected = FarmRunFilter.ALL;
 
-	synchronized FarmRunFilter getSelected()
+	FarmRunFilter getSelected()
 	{
 		return selected;
 	}
 
-	synchronized void setSelected(FarmRunFilter selected)
+	void setSelected(FarmRunFilter selected)
 	{
 		this.selected = selected == null ? FarmRunFilter.ALL : selected;
 	}
 
-	synchronized boolean includes(PatchType patchType)
+	boolean includes(PatchType patchType)
 	{
-		return !selected.isCompostOnly() && selected.includes(FarmRunType.forPatchType(patchType));
+		FarmRunFilter current = selected;
+		return !current.isCompostOnly() && current.includes(FarmRunType.forPatchType(patchType));
 	}
 
-	synchronized boolean includesCompost(boolean includeWithAll)
+	boolean includesCompost(boolean includeWithAll)
 	{
 		return selected.includesCompost(includeWithAll);
 	}

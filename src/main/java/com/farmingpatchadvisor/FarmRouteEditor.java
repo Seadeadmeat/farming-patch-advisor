@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import javax.swing.*;
 import net.runelite.client.ui.ColorScheme;
 
@@ -23,10 +24,10 @@ final class FarmRouteEditor
 {
 	private FarmRouteEditor() { }
 
-	static void open(Component parent, FarmRouteManager routes, FarmRunFilter run)
+	static void open(Component parent, FarmRouteManager routes, FarmRunFilter run, BooleanSupplier stillCurrent)
 	{
 		String profile = routes.profile();
-		if (profile == null)
+		if (profile == null || !stillCurrent.getAsBoolean())
 		{
 			JOptionPane.showMessageDialog(parent, "Log in to a character to edit its route.");
 			return;
@@ -254,6 +255,7 @@ final class FarmRouteEditor
 			boolean saved = true;
 			for (Map.Entry<FarmRunFilter, RouteDraft> entry : drafts.entrySet())
 			{
+				if (!stillCurrent.getAsBoolean()) { saved = false; break; }
 				RouteDraft draft = entry.getValue();
 				saved &= routes.save(profile, entry.getKey(), draft.expandedPatches(),
 					draft.expandedChoices(), draft.custom);

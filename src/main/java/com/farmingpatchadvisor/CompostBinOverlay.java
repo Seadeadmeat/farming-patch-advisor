@@ -44,6 +44,25 @@ final class CompostBinOverlay extends Overlay
 	@Override
 	public Dimension render(Graphics2D graphics)
 	{
+		long benchmarkStart = BenchmarkProbe.begin();
+		boolean failed = false;
+		try
+		{
+			return renderMeasured(graphics);
+		}
+		catch (RuntimeException | Error ex)
+		{
+			failed = true;
+			throw ex;
+		}
+		finally
+		{
+			BenchmarkProbe.end(BenchmarkProbe.Metric.COMPOST_OVERLAY, benchmarkStart, failed);
+		}
+	}
+
+	private Dimension renderMeasured(Graphics2D graphics)
+	{
 		if (!config.enableCompostBins() || !config.highlightCompostBins()
 			|| !filterState.includesCompost(config.includeCompostBinsInFarmRuns()))
 		{

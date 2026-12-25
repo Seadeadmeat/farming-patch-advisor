@@ -9,11 +9,10 @@ import net.runelite.client.ui.overlay.OverlayLayer;
 import net.runelite.client.ui.overlay.OverlayPanel;
 import net.runelite.client.ui.overlay.OverlayPosition;
 import net.runelite.client.ui.overlay.components.LineComponent;
-import net.runelite.client.ui.overlay.components.TitleComponent;
 
 final class StorageScanReminderOverlay extends OverlayPanel
 {
-	private static final Color DARK_RED = new Color(145, 20, 20);
+	private static final Color REMINDER_COLOR = new Color(255, 176, 65);
 	private final FarmingLoadout farmingLoadout;
 	private final FarmingPatchAdvisorConfig config;
 
@@ -30,6 +29,25 @@ final class StorageScanReminderOverlay extends OverlayPanel
 	@Override
 	public Dimension render(Graphics2D graphics)
 	{
+		long benchmarkStart = BenchmarkProbe.begin();
+		boolean failed = false;
+		try
+		{
+			return renderMeasured(graphics);
+		}
+		catch (RuntimeException | Error ex)
+		{
+			failed = true;
+			throw ex;
+		}
+		finally
+		{
+			BenchmarkProbe.end(BenchmarkProbe.Metric.STORAGE_OVERLAY, benchmarkStart, failed);
+		}
+	}
+
+	private Dimension renderMeasured(Graphics2D graphics)
+	{
 		boolean bankScanned = farmingLoadout.isBankScanned();
 		boolean seedVaultScanned = farmingLoadout.isSeedVaultScanned();
 		if (!config.showStorageScanReminder() || bankScanned && seedVaultScanned)
@@ -37,26 +55,13 @@ final class StorageScanReminderOverlay extends OverlayPanel
 			return null;
 		}
 
-		Color flashColor = (System.currentTimeMillis() / 500L) % 2 == 0 ? Color.RED : DARK_RED;
 		String instruction = scanInstruction(bankScanned, seedVaultScanned);
-		String detail = "for accurate patch recommendations.";
 		FontMetrics metrics = graphics.getFontMetrics();
-		int width = Math.max(metrics.stringWidth("Update Patch Recommendations"),
-			Math.max(metrics.stringWidth(instruction), metrics.stringWidth(detail)));
-
-		panelComponent.getChildren().add(TitleComponent.builder()
-			.text("Update Patch Recommendations")
-			.color(flashColor)
-			.build());
 		panelComponent.getChildren().add(LineComponent.builder()
 			.left(instruction)
-			.leftColor(flashColor)
+			.leftColor(REMINDER_COLOR)
 			.build());
-		panelComponent.getChildren().add(LineComponent.builder()
-			.left(detail)
-			.leftColor(flashColor)
-			.build());
-		panelComponent.setPreferredSize(new Dimension(width + 20, 0));
+		panelComponent.setPreferredSize(new Dimension(metrics.stringWidth(instruction) + 10, 0));
 		return super.render(graphics);
 	}
 
@@ -64,8 +69,8 @@ final class StorageScanReminderOverlay extends OverlayPanel
 	{
 		if (!bankScanned && !seedVaultScanned)
 		{
-			return "Open your bank and Seed Vault";
+			return "Check Seed Vault and bank to update";
 		}
-		return bankScanned ? "Open your Seed Vault" : "Open your bank";
+		return bankScanned ? "Check Seed Vault to update" : "Check bank to update";
 	}
 }

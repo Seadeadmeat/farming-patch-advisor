@@ -20,6 +20,9 @@ final class FarmRouteManager
 	private final ConfigManager configManager;
 	private final FarmingPatchAdvisorConfig config;
 	private final FarmRunFilterState filter;
+	private final java.util.concurrent.atomic.AtomicLong revision = new java.util.concurrent.atomic.AtomicLong();
+
+	long revision() { return revision.get(); }
 
 	@Inject
 	FarmRouteManager(ConfigManager configManager, FarmingPatchAdvisorConfig config, FarmRunFilterState filter)
@@ -41,17 +44,26 @@ final class FarmRouteManager
 
 	List<FarmRunPatch> activePatches(FarmRunFilter run)
 	{
+		return activePatches(run, profile());
+	}
+
+	private List<FarmRunPatch> activePatches(FarmRunFilter run, String profile)
+	{
 		List<FarmRunPatch> patches = availablePatches();
-		String included = read("routeIncluded_" + run.name());
-		if (isCustom(run) && included != null)
+		String storedOrder = read(profile, "routeOrder_" + run.name());
+		String storedIncluded = read(profile, "routeIncluded_" + run.name());
+		List<String> inclusion = routeKeys(storedIncluded);
+		if (storedOrder != null && storedIncluded != null
+			&& (storedIncluded.isEmpty() || !inclusion.isEmpty()))
 		{
-			patches = included(patches, Arrays.asList(included.split(";")));
+			patches = included(patches, inclusion);
 		}
 		else
 		{
+			// A corrupt, nonempty membership list must not silently select zero patches.
 			patches.removeIf(p -> !run.includes(p.getFarmRunType()));
 		}
-		return ordered(patches, run);
+		return order(patches, routeKeys(storedOrder));
 	}
 
 	List<FarmRunPatch> availablePatches()
@@ -72,7 +84,37 @@ final class FarmRouteManager
 	List<FarmRunPatch> ordered(List<FarmRunPatch> patches, FarmRunFilter run)
 	{
 		String stored = read("routeOrder_" + run.name());
-		return order(patches, stored == null ? Collections.emptyList() : Arrays.asList(stored.split(";")));
+		return order(patches, routeKeys(stored));
+	}
+
+	// Keep syntactically valid disabled/future stops; remove duplicates and broken tokens.
+	static List<String> routeKeys(String stored)
+	{
+		if (stored == null || stored.isEmpty()) { return Collections.emptyList(); }
+		java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
+		for (String candidate : stored.split(";", -1))
+		{
+			if (validRouteKey(candidate)) { keys.add(candidate); }
+		}
+		return List.copyOf(keys);
+	}
+
+	static boolean validRouteKey(String key)
+	{
+		if (key == null || key.contains(";")) { return false; }
+		String[] parts = key.split("~", -1);
+		if (parts.length != 3 || parts[0].isBlank() || parts[2].isBlank()) { return false; }
+		try { PatchType.valueOf(parts[1]); return true; }
+		catch (IllegalArgumentException ex) { return false; }
+	}
+
+	private void preserveMalformed(String profile, String key, String raw)
+	{
+		if (raw != null && !raw.isEmpty()
+			&& Arrays.stream(raw.split(";", -1)).anyMatch(value -> !validRouteKey(value)))
+		{
+			SavedRecords.preserve(configManager, GROUP, profile, key, raw);
+		}
 	}
 
 	static List<FarmRunPatch> order(List<FarmRunPatch> patches, List<String> keys)
@@ -98,7 +140,12 @@ final class FarmRouteManager
 
 	RouteTeleport teleport(FarmRunFilter run, FarmRunPatch patch)
 	{
-		String value = read("routeTeleport_" + run.name() + "_" + key(patch));
+		return teleport(profile(), run, patch);
+	}
+
+	private RouteTeleport teleport(String profile, FarmRunFilter run, FarmRunPatch patch)
+	{
+		String value = read(profile, "routeTeleport_" + run.name() + "_" + key(patch));
 		try
 		{
 			RouteTeleport teleport = value == null ? RouteTeleport.NONE : RouteTeleport.valueOf(value);
@@ -110,25 +157,32 @@ final class FarmRouteManager
 	boolean save(String profile, FarmRunFilter run, List<FarmRunPatch> patches,
 		Map<String, RouteTeleport> choices, boolean custom)
 	{
-		if (profile == null || !Objects.equals(profile, profile())) { return false; }
+		if (profile == null || !Objects.equals(profile, profile()) || run == null || patches == null || choices == null
+			|| patches.stream().anyMatch(p -> p == null || !validRouteKey(key(p)))
+			|| choices.entrySet().stream().anyMatch(e -> !validRouteKey(e.getKey()) || e.getValue() == null))
+		{
+			return false;
+		}
 		String orderKey = "routeOrder_" + run.name();
+		String includedKey = "routeIncluded_" + run.name();
+		String previous = read(profile, orderKey);
+		String previousIncluded = read(profile, includedKey);
+		preserveMalformed(profile, orderKey, previous);
+		preserveMalformed(profile, includedKey, previousIncluded);
 		if (custom)
 		{
 			// Preserve disabled stops so reenabling an area does not lose its position.
 			List<String> keys = new ArrayList<>();
 			for (FarmRunPatch p : patches) { keys.add(key(p)); }
-			String previous = read(orderKey);
-			keys = mergeOrder(keys, previous == null ? Collections.emptyList() : Arrays.asList(previous.split(";")));
-			configManager.setRSProfileConfiguration(GROUP, orderKey, String.join(";", keys));
-			String includedKey = "routeIncluded_" + run.name();
+			keys = mergeOrder(keys, routeKeys(previous));
+			configManager.setConfiguration(GROUP, profile, orderKey, String.join(";", keys));
 			List<String> included = new ArrayList<>();
 			for (FarmRunPatch p : patches) { included.add(key(p)); }
-			String previousIncluded = read(includedKey);
 			if (previousIncluded != null)
 			{
 				Set<String> available = new java.util.HashSet<>();
 				for (FarmRunPatch p : availablePatches()) { available.add(key(p)); }
-				for (String previousKey : previousIncluded.split(";"))
+				for (String previousKey : routeKeys(previousIncluded))
 				{
 					if (!available.contains(previousKey) && !included.contains(previousKey))
 					{
@@ -136,26 +190,35 @@ final class FarmRouteManager
 					}
 				}
 			}
-			configManager.setRSProfileConfiguration(GROUP, includedKey, String.join(";", included));
+			configManager.setConfiguration(GROUP, profile, includedKey, String.join(";", included));
 		}
 		else
 		{
-			configManager.unsetRSProfileConfiguration(GROUP, orderKey);
-			configManager.unsetRSProfileConfiguration(GROUP, "routeIncluded_" + run.name());
+			configManager.unsetConfiguration(GROUP, profile, orderKey);
+			configManager.unsetConfiguration(GROUP, profile, "routeIncluded_" + run.name());
 		}
 		for (Map.Entry<String, RouteTeleport> choice : choices.entrySet())
 		{
-			configManager.setRSProfileConfiguration(GROUP,
-				"routeTeleport_" + run.name() + "_" + choice.getKey(), choice.getValue().name());
+			String key = "routeTeleport_" + run.name() + "_" + choice.getKey();
+			String prior = read(profile, key);
+			if (prior != null)
+			{
+				try { RouteTeleport.valueOf(prior); }
+				catch (IllegalArgumentException ex) { SavedRecords.preserve(configManager, GROUP, profile, key, prior); }
+			}
+			configManager.setConfiguration(GROUP, profile, key, choice.getValue().name());
 		}
+		revision.incrementAndGet();
 		return true;
 	}
 
 	Map<RouteTeleport, Integer> requirements()
 	{
-		List<FarmRunPatch> active = activePatches();
+		FarmRunFilter run = filter.getSelected();
+		String profile = profile();
+		List<FarmRunPatch> active = activePatches(run, profile);
 		Map<String, RouteTeleport> choices = new LinkedHashMap<>();
-		for (FarmRunPatch patch : active) { choices.put(key(patch), teleport(filter.getSelected(), patch)); }
+		for (FarmRunPatch patch : active) { choices.put(key(patch), teleport(profile, run, patch)); }
 		return requirements(active, choices);
 	}
 
@@ -195,6 +258,11 @@ final class FarmRouteManager
 
 	private String read(String key)
 	{
-		return profile() == null ? null : configManager.getRSProfileConfiguration(GROUP, key);
+		return read(profile(), key);
+	}
+
+	private String read(String profile, String key)
+	{
+		return profile == null ? null : configManager.getConfiguration(GROUP, profile, key);
 	}
 }

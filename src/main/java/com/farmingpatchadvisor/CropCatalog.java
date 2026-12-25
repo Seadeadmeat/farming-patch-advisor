@@ -82,12 +82,13 @@ final class CropCatalog
 
 	static Crop findInText(String text, PatchType patchType)
 	{
-		String normalized = text.toLowerCase();
+		if (text == null) { return null; }
+		String normalized = text.toLowerCase(java.util.Locale.ROOT);
 		Crop best = null;
 		int bestLength = 0;
 		for (Crop crop : CROPS.getOrDefault(patchType, Collections.emptyList()))
 		{
-			String name = crop.getName().toLowerCase().replace(" sapling", "");
+			String name = crop.getName().toLowerCase(java.util.Locale.ROOT).replace(" sapling", "");
 			if (normalized.contains(name) && name.length() > bestLength)
 			{
 				best = crop;

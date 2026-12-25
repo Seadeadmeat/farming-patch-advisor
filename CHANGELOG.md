@@ -1,5 +1,59 @@
 # Version history
 
+## V1.15.2 — Development benchmark suite
+
+- Opt-in development launcher flag adds a collapsible benchmark beneath the checklist, with manual scenario presets, timed capture, recent patch-render history and live sampled metrics.
+- Measure inclusive elapsed times at plugin entry points, cache hits/misses/invalidation, sampled FPS, process CPU and JVM heap; retain bounded recent samples for percentile analysis.
+- Export local CSV/JSON and compare complete matching captures with advisory regression thresholds. Partial captures can be exported but not used for comparison.
+- Keep recorder, report and dashboard in the test source set, with inactive hooks in the production JAR; no persistence changes, new dependencies or game input automation.
+- V1.16 custom route manager remains separate.
+
+## V1.15.1 — Advanced optimization candidate
+
+- Reuse scene-space patch groups, tile footprints and exterior boundaries while the eligible geometry and crop recommendation are unchanged. Reproject each frame so the outline follows camera movement.
+- Clear cached geometry on scene/profile reset; keep observed crop state, colors and countdowns live.
+- Reuse bounded timer lookup results (including misses), invalidating them on timer mutations and profile changes. Skip irrelevant object observations when no timer or pending planting exists.
+- Resolve the selected patch type once per anchor search and look up the planted contract at most once per eligible frame.
+- Reduce countdown formatting, font metric and known-location allocation overhead.
+- Add deterministic regression checks for lookup reuse, invalidation, bounds, key separation, footprint edges and countdown boundaries.
+- Retain V1.15 interface, all existing persistence formats, and manual-only gameplay; V1.16 custom route management remains separate.
+
+## V1.15 — Side-panel interface and efficiency candidate
+
+- Replace the three-line flashing storage reminder with one compact, steady, storage-specific instruction.
+- Add an expandable checklist near the top of the scrollable side panel, with live progress, supplies, teleports and compost groups; retain the independent on-screen overlay toggle.
+- Make the fixed header more compact and reuse the same cached checklist presentation across both views.
+- Update checklist rows and contract quantities without rebuilding patch cards on inventory-only changes; stop the panel refresh timer while hidden.
+- Avoid repeated timer card border updates and unchanged text formatting, and allow cards to resize with content.
+- Add headless Swing regression tests for collapsed and expanded layout, progress, large quantities and row reuse.
+
+## V1.14 — Reliability candidate
+
+- Validate persisted patch and compost records, preserving valid records and retaining damaged originals for recovery.
+- Preserve malformed contract data before using the existing Time Tracking fallback; validate route keys and preserve malformed route values before editing.
+- Require a fresh observed planting transition before starting a planted timer, rather than trusting a click.
+- Reject invalid growth-stage messages, prevent old crop care from carrying into a newly inspected crop, and recognize observed regrowth.
+- Keep the existing persisted record layout and route settings, with additive recovery keys only.
+- Add regression tests for persistence, planting, growth-stage parsing and route data.
+
+## V1.13 — Stability candidate
+
+- Bind timer, compost, contract and route persistence to the character profile being edited; discard stale queued character actions.
+- Keep character data across region loads and world hops, and reset transient state on logout and plugin restart.
+- Restore already-visible patch objects and storage snapshots when enabled in-game; clean up bank controls and side-panel timers on disable.
+- Expire interrupted patch actions; preserve previous timers on invalid inspection data.
+- Coalesce panel refresh requests without losing changes that arrive during a rebuild.
+- Preserve V1.12 performance caches and existing saved-data formats; add stability regression tests and a test-only CI workflow.
+
+## V1.12 — Performance candidate
+
+- Reuse generation-scoped crop, tool, remedy, compost, teleport, route and checklist results across overlays and bank filtering.
+- Invalidate on relevant inventory, equipment, storage, farming level, profile, contract, route, timer and setting changes.
+- Reuse sorted timer views and compost object lists when unchanged; skip empty ground overlay work.
+- Ignore duplicate and unrelated item-container updates when requesting side-panel rebuilds.
+- Preserve the existing profile keys, crop selection, timer persistence and manual game interactions.
+- Add regression tests for cache reuse, invalidation and item matching.
+
 ## V1.11 — 2026-09-26
 
 - Fixed stuttering and short freezes when **All** is selected in the Farm Run

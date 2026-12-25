@@ -28,7 +28,7 @@ dependencies {
 }
 
 group = 'com.farmingpatchadvisor'
-version = '1.11'
+version = '1.15.2'
 
 tasks.withType(JavaCompile).configureEach {
 	options.encoding = 'UTF-8'
@@ -40,6 +40,8 @@ tasks.register('run', JavaExec) {
 	mainClass = pluginMainClass
 
 	jvmArgs "-ea"
+	systemProperty 'fpa.version', project.version.toString()
+	systemProperty 'fpa.benchmark', (project.hasProperty('benchmark') && ['', 'true'].contains(project.findProperty('benchmark').toString())).toString()
 	args "--developer-mode", "--debug"
 }
 

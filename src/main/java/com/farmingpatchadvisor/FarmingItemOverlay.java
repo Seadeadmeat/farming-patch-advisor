@@ -4,10 +4,8 @@ import java.awt.Color;
 import java.awt.Graphics2D;
 import java.awt.Rectangle;
 import java.awt.image.BufferedImage;
-import java.util.Set;
 import javax.inject.Inject;
 import net.runelite.api.gameval.InterfaceID;
-import net.runelite.api.gameval.ItemID;
 import net.runelite.api.widgets.WidgetItem;
 import net.runelite.api.widgets.WidgetUtil;
 import net.runelite.client.game.ItemManager;
@@ -35,6 +33,25 @@ final class FarmingItemOverlay extends WidgetItemOverlay
 	@Override
 	public void renderItemOverlay(Graphics2D graphics, int itemId, WidgetItem widgetItem)
 	{
+		long benchmarkStart = BenchmarkProbe.begin();
+		boolean failed = false;
+		try
+		{
+			renderItemOverlayMeasured(graphics, itemId, widgetItem);
+		}
+		catch (RuntimeException | Error ex)
+		{
+			failed = true;
+			throw ex;
+		}
+		finally
+		{
+			BenchmarkProbe.end(BenchmarkProbe.Metric.ITEM_OVERLAY, benchmarkStart, failed);
+		}
+	}
+
+	private void renderItemOverlayMeasured(Graphics2D graphics, int itemId, WidgetItem widgetItem)
+	{
 		boolean seedVaultItem = isSeedVaultItem(widgetItem);
 		boolean bankItem = isBankItem(widgetItem);
 		if ((!config.highlightBank() && bankItem)
@@ -45,58 +62,18 @@ final class FarmingItemOverlay extends WidgetItemOverlay
 		}
 
 		int canonicalItemId = ItemVariationMapping.map(itemId);
-		Crop crop = (seedVaultItem
-			? farmingLoadout.bestAvailableInSeedVaultByItemId()
-			: farmingLoadout.bestAvailableByItemId()).get(itemId);
-		boolean requiredItem = isRequiredItem(itemId)
-			|| (canonicalItemId != itemId && isProtectionPayment(canonicalItemId));
-		if (crop == null && !requiredItem)
+		FarmingLoadout.HighlightItems items = farmingLoadout.highlights();
+		boolean crop = items.isCrop(itemId, seedVaultItem);
+		if (!crop && !items.isRequired(itemId, canonicalItemId))
 		{
 			return;
 		}
 
-		Color color = crop != null ? config.seedColor() : config.requiredItemColor();
+		Color color = crop ? config.seedColor() : config.requiredItemColor();
 		BufferedImage outline = itemManager.getItemOutline(itemId, widgetItem.getQuantity(), color);
 		Rectangle bounds = widgetItem.getCanvasBounds();
 		graphics.drawImage(outline, bounds.x, bounds.y, null);
 
-	}
-
-	private boolean isRequiredItem(int itemId)
-	{
-		Set<Integer> compostItems = farmingLoadout.compostChecklistItemIds();
-		if (compostItems.contains(itemId) || compostItems.contains(ItemVariationMapping.map(itemId)))
-		{
-			return true;
-		}
-		if (RouteTeleport.isTeleportItem(itemId) && farmingLoadout.teleportItemIds().contains(itemId)) { return true; }
-		if (farmingLoadout.isRemedyItem(ItemVariationMapping.map(itemId)))
-		{
-			return true;
-		}
-		if (config.checklistTools() && farmingLoadout.isRequiredToolItem(itemId))
-		{
-			return true;
-		}
-		if (isProtectionPayment(itemId))
-		{
-			return true;
-		}
-		return config.includeCompost()
-			&& (itemId == ItemID.BUCKET_ULTRACOMPOST || itemId == ItemID.BOTTOMLESS_COMPOST_BUCKET_FILLED);
-	}
-
-	private boolean isProtectionPayment(int itemId)
-	{
-		if (!config.checklistPayments())
-		{
-			return false;
-		}
-		if (farmingLoadout.protectionPaymentItemIds(ChecklistPatch.selected(config)).contains(itemId))
-		{
-			return true;
-		}
-		return false;
 	}
 
 	private static boolean isBankItem(WidgetItem widgetItem)

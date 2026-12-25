@@ -9,11 +9,11 @@ public class StorageScanReminderOverlayTest
 	@Test
 	public void identifiesTheStorageSourceThatStillNeedsScanning()
 	{
-		assertEquals("Open your bank and Seed Vault",
+		assertEquals("Check Seed Vault and bank to update",
 			StorageScanReminderOverlay.scanInstruction(false, false));
-		assertEquals("Open your Seed Vault",
+		assertEquals("Check Seed Vault to update",
 			StorageScanReminderOverlay.scanInstruction(true, false));
-		assertEquals("Open your bank",
+		assertEquals("Check bank to update",
 			StorageScanReminderOverlay.scanInstruction(false, true));
 	}
 }

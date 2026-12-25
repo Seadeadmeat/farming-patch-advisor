@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.inject.Inject;
 import javax.inject.Provider;
 import javax.inject.Singleton;
@@ -17,6 +18,8 @@ import net.runelite.api.Item;
 import net.runelite.api.events.ItemContainerChanged;
 import net.runelite.api.gameval.ItemID;
 import net.runelite.client.game.ItemVariationMapping;
+
+import static com.farmingpatchadvisor.FarmRunSnapshot.Section.*;
 
 @Singleton
 final class FarmingLoadout
@@ -33,10 +36,8 @@ final class FarmingLoadout
 	private final Map<Integer, Integer> equipmentItems = new HashMap<>();
 	private final Map<Integer, Integer> seedVaultItems = new HashMap<>();
 	private final Map<PatchType, SeedRunBaseline> seedRunBaselines = new EnumMap<>(PatchType.class);
-	private Set<Integer> cachedPaymentItemIds = Collections.emptySet();
-	private int cachedPaymentSelectionHash;
-	private int cachedPaymentFarmingLevel;
-	private long cachedPaymentAtMillis;
+	private final AtomicLong generation = new AtomicLong();
+	private FarmRunSnapshot snapshot;
 	private boolean bankScanned;
 	private boolean seedVaultScanned;
 
@@ -54,27 +55,51 @@ final class FarmingLoadout
 		this.compostBinManager = compostBinManager;
 	}
 
-	synchronized void onItemContainerChanged(ItemContainerChanged event)
+	synchronized boolean onItemContainerChanged(ItemContainerChanged event)
 	{
-		if (event.getContainerId() == InventoryID.BANK.getId())
+		return event.getItemContainer() != null
+			&& captureContainer(event.getContainerId(), event.getItemContainer().getItems());
+	}
+
+	synchronized boolean captureContainer(int containerId, Item[] items)
+	{
+		if (items == null) { return false; }
+		Map<Integer, Integer> destination;
+		boolean newlyScanned = false;
+		if (containerId == InventoryID.BANK.getId())
 		{
-			copyItems(event.getItemContainer().getItems(), bankItems);
+			destination = bankItems;
+			newlyScanned = !bankScanned;
 			bankScanned = true;
 		}
-		else if (event.getContainerId() == InventoryID.INVENTORY.getId())
+		else if (containerId == InventoryID.INVENTORY.getId())
 		{
-			copyItems(event.getItemContainer().getItems(), inventoryItems);
+			destination = inventoryItems;
 		}
-		else if (event.getContainerId() == InventoryID.EQUIPMENT.getId())
+		else if (containerId == InventoryID.EQUIPMENT.getId())
 		{
-			copyItems(event.getItemContainer().getItems(), equipmentItems);
+			destination = equipmentItems;
 		}
-		else if (event.getContainerId() == InventoryID.SEED_VAULT.getId())
+		else if (containerId == InventoryID.SEED_VAULT.getId())
 		{
-			copyItems(event.getItemContainer().getItems(), seedVaultItems);
+			destination = seedVaultItems;
+			newlyScanned = !seedVaultScanned;
 			seedVaultScanned = true;
 		}
-		cachedPaymentAtMillis = 0;
+		else
+		{
+			return false;
+		}
+		Map<Integer, Integer> next = new HashMap<>();
+		copyItems(items, next);
+		if (destination.equals(next))
+		{
+			return newlyScanned;
+		}
+		destination.clear();
+		destination.putAll(next);
+		invalidate();
+		return true;
 	}
 
 	synchronized void markBankScanned()
@@ -97,7 +122,182 @@ final class FarmingLoadout
 		return seedVaultScanned;
 	}
 
+	// Config/profile callbacks may arrive while a manager is saving under its own lock.
+	// Invalidation never takes the loadout monitor.
+	void invalidate()
+	{
+		generation.incrementAndGet();
+	}
+
+	private FarmRunSnapshot snapshot()
+	{
+		long configRevision = generation.get();
+		long timerRevision = timerManagerProvider.get().revision();
+		long compostRevision = compostBinManager.revision();
+		long routeRevision = routes.revision();
+		FarmingContract contract = contractManager.getContract();
+		FarmRunFilter filter = runFilterState.getSelected();
+		int level = plugin.getFarmingLevel();
+		if (snapshot == null || !snapshot.matches(configRevision, timerRevision, compostRevision,
+			routeRevision, contract, filter, level))
+		{
+			snapshot = new FarmRunSnapshot(configRevision, timerRevision, compostRevision,
+				routeRevision, contract, filter, level);
+		}
+		return snapshot;
+	}
+
+	synchronized HighlightItems highlights()
+	{
+		return snapshot().get(HIGHLIGHTS, () ->
+		{
+			Set<Integer> direct = new HashSet<>();
+			Set<Integer> compost = compostIds();
+			Set<Integer> canonical = new HashSet<>(compost);
+			direct.addAll(compost);
+			canonical.addAll(remedies());
+			for (int id : teleportItemIds())
+			{
+				if (RouteTeleport.isTeleportItem(id)) { direct.add(id); }
+			}
+			if (config.checklistTools())
+			{
+				for (ToolRequirement tool : requiredTools()) { direct.add(tool.itemId); }
+			}
+			if (config.checklistPayments())
+			{
+				Set<Integer> payments = snapshot().get(PAYMENTS, () ->
+					Set.copyOf(protectionPaymentItemIds(ChecklistPatch.selected(config))));
+				direct.addAll(payments);
+				canonical.addAll(payments);
+			}
+			if (config.includeCompost())
+			{
+				direct.add(ItemID.BUCKET_ULTRACOMPOST);
+				direct.add(ItemID.BOTTOMLESS_COMPOST_BUCKET_FILLED);
+			}
+			return new HighlightItems(bestAvailableByItemId(), bestAvailableInSeedVaultByItemId(),
+				direct, canonical);
+		});
+	}
+
+	static final class HighlightItems
+	{
+		private final Map<Integer, Crop> bank;
+		private final Map<Integer, Crop> vault;
+		private final Set<Integer> direct;
+		private final Set<Integer> canonical;
+
+		HighlightItems(Map<Integer, Crop> bank, Map<Integer, Crop> vault,
+			Set<Integer> direct, Set<Integer> canonical)
+		{
+			this.bank = Map.copyOf(bank);
+			this.vault = Map.copyOf(vault);
+			this.direct = Set.copyOf(direct);
+			this.canonical = Set.copyOf(canonical);
+		}
+
+		boolean isCrop(int id, boolean seedVault) { return (seedVault ? vault : bank).containsKey(id); }
+		boolean isRequired(int id, int canonicalId) { return direct.contains(id) || canonical.contains(canonicalId); }
+	}
+
+	synchronized List<ChecklistItem> runChecklist()
+	{
+		return snapshot().get(RUN_CHECKLIST, () -> List.copyOf(checklist(config.includeCompost(),
+			config.checklistTools(), config.checklistPayments(), ChecklistPatch.selected(config))));
+	}
+
+	/** Call from the client thread; both views reuse a single immutable presentation. */
+	synchronized FarmChecklistView checklistView()
+	{
+		long benchmarkStart = BenchmarkProbe.begin();
+		boolean failed = false;
+		try
+		{
+			return checklistViewMeasured();
+		}
+		catch (RuntimeException | Error ex)
+		{
+			failed = true;
+			throw ex;
+		}
+		finally
+		{
+			BenchmarkProbe.end(BenchmarkProbe.Metric.CHECKLIST_BUILD, benchmarkStart, failed);
+		}
+	}
+
+	private FarmChecklistView checklistViewMeasured()
+	{
+		return snapshot().get(CHECKLIST_VIEW, () ->
+		{
+			FarmRunFilter selected = runFilterState.getSelected();
+			List<ChecklistItem> supplies = selected.isCompostOnly() ? Collections.emptyList() : runChecklist();
+			List<ChecklistItem> teleports = selected.isCompostOnly() ? Collections.emptyList() : teleportChecklist();
+			List<ChecklistItem> compost = selected.includesCompost(config.includeCompostBinsInFarmRuns())
+				? compostChecklist() : Collections.emptyList();
+			return FarmChecklistView.from(selected, supplies, teleports, compost);
+		});
+	}
+
+	long loadoutRevision() { return generation.get(); }
+
+	synchronized List<ChecklistItem> contractChecklist()
+	{
+		return snapshot().get(CONTRACT_CHECKLIST, () -> List.copyOf(contractChecklist(config.checklistPayments())));
+	}
+
+	synchronized Set<Integer> bankFilterIds()
+	{
+		return snapshot().get(BANK_FILTER, () -> Set.copyOf(bankChecklistItemIds(config.includeCompost(),
+			config.checklistTools(), config.checklistPayments(), ChecklistPatch.selected(config))));
+	}
+
+	synchronized List<FarmRunPatch> activeRoute()
+	{
+		long benchmarkStart = BenchmarkProbe.begin();
+		boolean failed = false;
+		try
+		{
+			return activeRouteMeasured();
+		}
+		catch (RuntimeException | Error ex)
+		{
+			failed = true;
+			throw ex;
+		}
+		finally
+		{
+			BenchmarkProbe.end(BenchmarkProbe.Metric.ROUTE_LOOKUP, benchmarkStart, failed);
+		}
+	}
+
+	private List<FarmRunPatch> activeRouteMeasured()
+	{
+		return snapshot().get(ROUTE, () -> List.copyOf(routes.activePatches()));
+	}
+
+	private Map<RouteTeleport, Integer> teleportRequirements()
+	{
+		return snapshot().get(TELEPORT_REQUIREMENTS, () -> Collections.unmodifiableMap(new LinkedHashMap<>(routes.requirements())));
+	}
+
+	private Set<Integer> compostIds()
+	{
+		return snapshot().get(COMPOST_IDS, () -> Set.copyOf(compostChecklistItemIds()));
+	}
+
+	private Set<Integer> remedies()
+	{
+		return snapshot().get(REMEDIES, () -> Set.copyOf(remedyItemIds()));
+	}
+
 	synchronized Map<Integer, Crop> bestAvailableByItemId()
+	{
+		return snapshot().get(BANK_CROPS, () -> Map.copyOf(buildBestAvailableByItemId()));
+	}
+
+	private Map<Integer, Crop> buildBestAvailableByItemId()
 	{
 		Map<Integer, Crop> selected = new HashMap<>();
 		Map<PatchType, Integer> patchCounts = buildPatchCounts();
@@ -118,6 +318,11 @@ final class FarmingLoadout
 	}
 
 	synchronized Map<Integer, Crop> bestAvailableInSeedVaultByItemId()
+	{
+		return snapshot().get(VAULT_CROPS, () -> Map.copyOf(buildBestAvailableInSeedVaultByItemId()));
+	}
+
+	private Map<Integer, Crop> buildBestAvailableInSeedVaultByItemId()
 	{
 		Map<Integer, Crop> selected = new HashMap<>();
 		Map<PatchType, Integer> patchCounts = buildPatchCounts();
@@ -145,6 +350,16 @@ final class FarmingLoadout
 
 	synchronized Crop recommendedCrop(PatchType patchType)
 	{
+		Map<PatchType, Crop> crops = snapshot().get(GROUND_CROPS, () -> new EnumMap<PatchType, Crop>(PatchType.class));
+		if (!crops.containsKey(patchType))
+		{
+			crops.put(patchType, calculateRecommendedCrop(patchType));
+		}
+		return crops.get(patchType);
+	}
+
+	private Crop calculateRecommendedCrop(PatchType patchType)
+	{
 		Crop override = CropOverrides.selected(config, patchType);
 		if (override != null)
 		{
@@ -162,9 +377,10 @@ final class FarmingLoadout
 		equipmentItems.clear();
 		seedVaultItems.clear();
 		seedRunBaselines.clear();
+		snapshot = null;
 		bankScanned = false;
 		seedVaultScanned = false;
-		cachedPaymentAtMillis = 0;
+		invalidate();
 	}
 
 	synchronized List<ChecklistItem> checklist(boolean includeCompost, boolean includeTools, boolean includePayments,
@@ -252,6 +468,11 @@ final class FarmingLoadout
 	 * regardless of which normal run is currently selected.
 	 */
 	synchronized List<ChecklistItem> compostChecklist()
+	{
+		return snapshot().get(COMPOST_CHECKLIST, () -> List.copyOf(buildCompostChecklist()));
+	}
+
+	private List<ChecklistItem> buildCompostChecklist()
 	{
 		if (!config.enableCompostBins()
 			|| !runFilterState.includesCompost(config.includeCompostBinsInFarmRuns()))
@@ -402,7 +623,7 @@ final class FarmingLoadout
 		addContractItemIds(itemIds, includePayments);
 		itemIds.addAll(teleportItemIds());
 		addRequiredItemIds(itemIds, includeCompost, includeTools);
-		for (int remedyItemId : remedyItemIds())
+		for (int remedyItemId : remedies())
 		{
 			if (carriedCountIncludingVariations(remedyItemId) == 0)
 			{
@@ -411,7 +632,7 @@ final class FarmingLoadout
 		}
 		if (runFilterState.includesCompost(config.includeCompostBinsInFarmRuns()))
 		{
-			itemIds.addAll(compostChecklistItemIds());
+			itemIds.addAll(compostIds());
 		}
 		return itemIds;
 	}
@@ -444,8 +665,13 @@ final class FarmingLoadout
 
 	synchronized List<ChecklistItem> teleportChecklist()
 	{
+		return snapshot().get(TELEPORT_CHECKLIST, () -> List.copyOf(buildTeleportChecklist()));
+	}
+
+	private List<ChecklistItem> buildTeleportChecklist()
+	{
 		List<ChecklistItem> result = new ArrayList<>();
-		for (Map.Entry<RouteTeleport, Integer> entry : routes.requirements().entrySet())
+		for (Map.Entry<RouteTeleport, Integer> entry : teleportRequirements().entrySet())
 		{
 			int owned = 0;
 			boolean equipped = false;
@@ -454,8 +680,7 @@ final class FarmingLoadout
 				owned += inventoryCount(id) + equipmentItems.getOrDefault(id, 0);
 				equipped |= equipmentItems.getOrDefault(id, 0) > 0;
 			}
-			ChecklistItem item = new ChecklistItem(entry.getKey().toString(), owned, entry.getValue(), false);
-			item.equipped = equipped;
+			ChecklistItem item = new ChecklistItem(entry.getKey().toString(), owned, entry.getValue(), false, equipped);
 			result.add(item);
 		}
 		return result;
@@ -464,7 +689,7 @@ final class FarmingLoadout
 	synchronized Set<Integer> teleportItemIds()
 	{
 		Set<Integer> ids = new HashSet<>();
-		for (RouteTeleport teleport : routes.requirements().keySet())
+		for (RouteTeleport teleport : teleportRequirements().keySet())
 		{
 			for (int id : teleport.itemIds()) { ids.add(id); }
 		}
@@ -496,15 +721,6 @@ final class FarmingLoadout
 	synchronized Set<Integer> protectionPaymentItemIds(Set<ChecklistPatch> includedPatches)
 	{
 		Map<PatchType, Integer> patchCounts = buildPatchCounts();
-		int selectionHash = 31 * (includedPatches == null ? 0 : includedPatches.hashCode()) + patchCounts.hashCode();
-		int farmingLevel = plugin.getFarmingLevel();
-		long now = System.currentTimeMillis();
-		if (now - cachedPaymentAtMillis < 500L && selectionHash == cachedPaymentSelectionHash
-			&& farmingLevel == cachedPaymentFarmingLevel)
-		{
-			return cachedPaymentItemIds;
-		}
-
 		Set<Integer> itemIds = new HashSet<>();
 		RunProgress progress = runProgress();
 		for (PatchType patchType : PatchType.values())
@@ -532,11 +748,7 @@ final class FarmingLoadout
 				itemIds.add(payment.getItemId());
 			}
 		}
-		cachedPaymentItemIds = Collections.unmodifiableSet(itemIds);
-		cachedPaymentSelectionHash = selectionHash;
-		cachedPaymentFarmingLevel = farmingLevel;
-		cachedPaymentAtMillis = now;
-		return cachedPaymentItemIds;
+		return itemIds;
 	}
 
 	private Crop bestChecklistCrop(PatchType patchType, RunProgress progress, int occupiedPatches)
@@ -579,6 +791,11 @@ final class FarmingLoadout
 	}
 
 	private RunProgress runProgress()
+	{
+		return snapshot().get(PROGRESS, () -> buildRunProgress());
+	}
+
+	private RunProgress buildRunProgress()
 	{
 		RunProgress progress = new RunProgress();
 		for (PatchTimer timer : timerManagerProvider.get().getTimers())
@@ -754,6 +971,11 @@ final class FarmingLoadout
 
 	private List<ToolRequirement> requiredTools()
 	{
+		return snapshot().get(TOOLS, () -> List.copyOf(buildRequiredTools()));
+	}
+
+	private List<ToolRequirement> buildRequiredTools()
+	{
 		Map<PatchType, Integer> patchCounts = buildPatchCounts();
 		List<ToolRequirement> tools = new ArrayList<>();
 		if (patchCounts.isEmpty())
@@ -858,7 +1080,7 @@ final class FarmingLoadout
 		destination.clear();
 		for (Item item : items)
 		{
-			if (item.getId() >= 0 && item.getQuantity() > 0)
+			if (item != null && item.getId() >= 0 && item.getQuantity() > 0)
 			{
 				destination.merge(item.getId(), item.getQuantity(), Integer::sum);
 			}
@@ -896,6 +1118,11 @@ final class FarmingLoadout
 
 	private Map<PatchType, Integer> buildPatchCounts()
 	{
+		return snapshot().get(PATCH_COUNTS, () -> Map.copyOf(calculatePatchCounts()));
+	}
+
+	private Map<PatchType, Integer> calculatePatchCounts()
+	{
 		Map<PatchType, Integer> counts = new EnumMap<>(PatchType.class);
 		for (FarmRunPatch patch : FarmRunCatalog.patches(config))
 		{
@@ -913,14 +1140,20 @@ final class FarmingLoadout
 		private final int owned;
 		private final int needed;
 		private final boolean seed;
-		private boolean equipped;
+		private final boolean equipped;
 
 		private ChecklistItem(String name, int owned, int needed, boolean seed)
+		{
+			this(name, owned, needed, seed, false);
+		}
+
+		private ChecklistItem(String name, int owned, int needed, boolean seed, boolean equipped)
 		{
 			this.name = name;
 			this.owned = owned;
 			this.needed = needed;
 			this.seed = seed;
+			this.equipped = equipped;
 		}
 
 		String getName() { return name; }

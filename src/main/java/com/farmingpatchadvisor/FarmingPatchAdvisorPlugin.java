@@ -7,12 +7,21 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Collections;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.HashSet;
 import java.util.Set;
 import javax.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
+import net.runelite.api.ChatMessageType;
+import net.runelite.api.InventoryID;
+import net.runelite.api.ItemContainer;
+import net.runelite.api.Tile;
+import net.runelite.api.widgets.Widget;
+import net.runelite.client.callback.ClientThread;
 import net.runelite.api.GameObject;
 import net.runelite.api.GameState;
 import net.runelite.api.ObjectComposition;
@@ -52,6 +61,23 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 {
 	@Inject
 	private Client client;
+
+	@Inject
+	private ClientThread clientThread;
+
+	@Inject
+	private ConfigManager configManager;
+
+	@Inject
+	private CharacterSession session;
+
+	@Inject
+	private FarmRunFilterState runFilterState;
+
+	private volatile boolean enabled;
+	private final AtomicLong lifecycle = new AtomicLong();
+	private boolean sceneRescan;
+	private boolean storageRescan;
 
 	@Inject
 	private OverlayManager overlayManager;
@@ -104,13 +130,24 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 	private NavigationButton navigationButton;
 
 	private final Set<GameObject> patchObjects = new HashSet<>();
+	private volatile Set<GameObject> patchObjectView = Collections.emptySet();
 
 	@Override
 	protected void startUp()
 	{
-		contractManager.load();
-		timerManager.load();
-		compostBinManager.load();
+		enabled = true;
+		long epoch = lifecycle.incrementAndGet();
+		clientThread.invoke(() ->
+		{
+			if (!enabled || lifecycle.get() != epoch) { return; }
+			bankChecklistFilter.removeButton();
+			clearCharacterData();
+			bankChecklistFilter.enable();
+			if (ensureCharacter())
+			{
+				bankChecklistFilter.addButton();
+			}
+		});
 		overlayManager.add(patchOverlay);
 		overlayManager.add(itemOverlay);
 		overlayManager.add(timerOverlay);
@@ -126,13 +163,15 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 			.panel(patchPanel)
 			.build();
 		clientToolbar.addNavigation(navigationButton);
-		bankChecklistFilter.addButton();
 		log.debug("Farming Patch Advisor started");
 	}
 
 	@Override
 	protected void shutDown()
 	{
+		enabled = false;
+		long epoch = lifecycle.incrementAndGet();
+		session.replace(null);
 		overlayManager.remove(patchOverlay);
 		overlayManager.remove(itemOverlay);
 		overlayManager.remove(timerOverlay);
@@ -146,73 +185,124 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 			navigationButton = null;
 		}
 		patchPanel.stop();
-		bankChecklistFilter.removeButton();
-		patchObjects.clear();
-		compostBinManager.unload();
+		clientThread.invoke(() ->
+		{
+			if (lifecycle.get() != epoch) { return; }
+			bankChecklistFilter.removeButton();
+			clearCharacterData();
+		});
 		log.debug("Farming Patch Advisor stopped");
 	}
 
 	@Subscribe
 	public void onGameObjectSpawned(GameObjectSpawned event)
 	{
+		if (!enabled) { return; }
 		GameObject object = event.getGameObject();
-		if (getRecognizedPatchType(object) != null)
+		if (getRecognizedPatchType(object) != null && patchObjects.add(object))
 		{
-			patchObjects.add(object);
+			patchObjectView = Set.copyOf(patchObjects);
 		}
-		timerManager.onPatchObjectSpawned(object);
+		if (client.getGameState() == GameState.LOGGED_IN && session.accepts(session.current(), configManager.getRSProfileKey()))
+		{
+			timerManager.onPatchObjectSpawned(object);
+		}
 		compostBinManager.onGameObjectSpawned(object);
 	}
 
 	@Subscribe
 	public void onGameObjectDespawned(GameObjectDespawned event)
 	{
-		patchObjects.remove(event.getGameObject());
+		if (!enabled) { return; }
+		if (patchObjects.remove(event.getGameObject()))
+		{
+			patchObjectView = Set.copyOf(patchObjects);
+		}
 		compostBinManager.onGameObjectDespawned(event.getGameObject());
 	}
 
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged event)
 	{
-		if (event.getGameState() == GameState.LOGGED_IN)
+		if (!enabled) { return; }
+		GameState state = event.getGameState();
+		farmingLoadout.invalidate();
+		if (state == GameState.LOGIN_SCREEN || state == GameState.LOGIN_SCREEN_AUTHENTICATOR)
 		{
-			contractManager.load();
-			timerManager.load();
-			compostBinManager.load();
+			clearCharacterData();
+			bankChecklistFilter.onBankClosed();
 		}
-		if (event.getGameState() == GameState.LOADING || event.getGameState() == GameState.LOGIN_SCREEN)
+		else if (state == GameState.LOADING || state == GameState.HOPPING)
 		{
-			patchObjects.clear();
-			compostBinManager.clearObjects();
-			if (event.getGameState() == GameState.LOGIN_SCREEN)
-			{
-				farmingLoadout.clearStorageSnapshots();
-				timerManager.unload();
-				contractManager.unload();
-				compostBinManager.unload();
-			}
+			clearScene();
+			timerManager.clearTransientActions();
+			bankChecklistFilter.onBankClosed();
+			// A hop/region load is not a new character. Keep persisted timers/storage.
+		}
+		else if (state == GameState.LOGGED_IN)
+		{
+			ensureCharacter();
 		}
 	}
 
 	@Subscribe
 	public void onMenuOptionClicked(MenuOptionClicked event)
 	{
-		timerManager.onMenuOptionClicked(event);
+		if (ensureCharacter()) { timerManager.onMenuOptionClicked(event); }
 	}
 
 	@Subscribe
 	public void onChatMessage(ChatMessage event)
 	{
+		if (!ensureCharacter()) { return; }
 		timerManager.onChatMessage(event);
-		contractManager.checkGameMessage(event.getMessage());
+		if (event.getType() == ChatMessageType.GAMEMESSAGE || event.getType() == ChatMessageType.SPAM)
+		{
+			contractManager.checkGameMessage(event.getMessage());
+		}
 	}
 
 	@Subscribe
 	public void onGameTick(GameTick event)
 	{
+		long benchmarkStart = BenchmarkProbe.begin();
+		boolean failed = false;
+		try
+		{
+			if (benchmarkStart != 0) { BenchmarkProbe.fps(benchmarkStart, client.getFPS()); }
+			onGameTickMeasured(event);
+		}
+		catch (RuntimeException | Error ex)
+		{
+			failed = true;
+			throw ex;
+		}
+		finally
+		{
+			BenchmarkProbe.end(BenchmarkProbe.Metric.GAME_TICK, benchmarkStart, failed);
+		}
+	}
+
+	private void onGameTickMeasured(GameTick event)
+	{
+		if (!ensureCharacter()) { return; }
+		if (sceneRescan)
+		{
+			sceneRescan = false;
+			rescanScene();
+		}
+		if (storageRescan)
+		{
+			storageRescan = false;
+			captureStorage(InventoryID.INVENTORY);
+			captureStorage(InventoryID.EQUIPMENT);
+			if (isVisible(InterfaceID.Bankmain.UNIVERSE)) { captureStorage(InventoryID.BANK); }
+			if (isVisible(InterfaceID.SeedVault.UNIVERSE)) { captureStorage(InventoryID.SEED_VAULT); }
+		}
+		timerManager.expireTransientActions();
 		contractManager.checkJaneDialogue();
 		compostBinManager.observeCurrentLocation();
-		for (GameObject object : new HashSet<>(patchObjects))
+		for (GameObject object : patchObjectView)
 		{
 			timerManager.onPatchObjectSpawned(object);
 		}
@@ -221,36 +311,146 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 	@Subscribe
 	public void onProfileChanged(ProfileChanged event)
 	{
-		reloadCharacterData();
+		queueProfileRefresh(true);
 	}
 
 	@Subscribe
 	public void onRuneScapeProfileChanged(RuneScapeProfileChanged event)
 	{
-		reloadCharacterData();
+		queueProfileRefresh(false);
 	}
 
-	private void reloadCharacterData()
+	private void queueProfileRefresh(boolean force)
+	{
+		long epoch = lifecycle.get();
+		clientThread.invoke(() ->
+		{
+			if (!enabled || lifecycle.get() != epoch) { return; }
+			if (force) { clearCharacterData(); }
+			ensureCharacter();
+			patchPanel.requestRebuild();
+		});
+	}
+
+	private boolean ensureCharacter()
+	{
+		if (!enabled || client.getGameState() != GameState.LOGGED_IN) { return false; }
+		String profile = configManager.getRSProfileKey();
+		if (profile == null)
+		{
+			if (!session.matches(null)) { clearCharacterData(); }
+			return false;
+		}
+		if (!session.matches(profile))
+		{
+			clearCharacterData();
+			// All profile reads and writes are bound to this explicit key.
+			timerManager.load(profile);
+			contractManager.load(profile);
+			compostBinManager.load(profile);
+			session.replace(profile);
+			sceneRescan = true;
+			storageRescan = true;
+			patchPanel.requestRebuild();
+		}
+		return session.accepts(session.current(), configManager.getRSProfileKey());
+	}
+
+	private void clearScene()
 	{
 		patchObjects.clear();
+		patchObjectView = Collections.emptySet();
+		patchOverlay.clearLayout();
+		compostBinManager.clearObjects();
+	}
+
+	private void clearCharacterData()
+	{
+		session.replace(null);
+		bankChecklistFilter.resetForCharacter();
+		clearScene();
 		farmingLoadout.clearStorageSnapshots();
-		contractManager.load();
-		timerManager.load();
-		compostBinManager.load();
+		timerManager.unload();
+		contractManager.unload();
+		compostBinManager.unload();
+		runFilterState.setSelected(FarmRunFilter.ALL);
+		sceneRescan = false;
+		storageRescan = false;
+		patchPanel.requestRebuild();
+	}
+
+	// Once per session, recover already-visible objects when enabled mid-region.
+	private void rescanScene()
+	{
+		if (client.getScene() == null) { return; }
+		Tile[][][] tiles = client.getScene().getTiles();
+		if (tiles == null) { return; }
+		for (Tile[][] plane : tiles)
+		{
+			if (plane == null) { continue; }
+			for (Tile[] row : plane)
+			{
+				if (row == null) { continue; }
+				for (Tile tile : row)
+				{
+					if (tile == null || tile.getGameObjects() == null) { continue; }
+					for (GameObject object : tile.getGameObjects())
+					{
+						if (object == null) { continue; }
+						if (getRecognizedPatchType(object) != null) { patchObjects.add(object); }
+						compostBinManager.onGameObjectSpawned(object);
+					}
+				}
+			}
+		}
+		patchObjectView = Set.copyOf(patchObjects);
+	}
+
+	private boolean isVisible(int widgetId)
+	{
+		Widget widget = client.getWidget(widgetId);
+		return widget != null && !widget.isHidden();
+	}
+
+	private void captureStorage(InventoryID id)
+	{
+		ItemContainer container = client.getItemContainer(id);
+		if (container != null) { farmingLoadout.captureContainer(id.getId(), container.getItems()); }
 	}
 
 	@Subscribe
 	public void onItemContainerChanged(ItemContainerChanged event)
 	{
-		farmingLoadout.onItemContainerChanged(event);
-		patchPanel.requestRebuild();
+		long benchmarkStart = BenchmarkProbe.begin();
+		boolean failed = false;
+		try
+		{
+			onItemContainerChangedMeasured(event);
+		}
+		catch (RuntimeException | Error ex)
+		{
+			failed = true;
+			throw ex;
+		}
+		finally
+		{
+			BenchmarkProbe.end(BenchmarkProbe.Metric.INVENTORY_UPDATE, benchmarkStart, failed);
+		}
+	}
+
+	private void onItemContainerChangedMeasured(ItemContainerChanged event)
+	{
+		if (ensureCharacter()) { farmingLoadout.onItemContainerChanged(event); }
 	}
 
 	@Subscribe
 	public void onConfigChanged(ConfigChanged event)
 	{
-		if ("farming-patch-advisor".equals(event.getGroup()))
+		if ("farming-patch-advisor".equals(event.getGroup())
+			&& !"showChecklistOverlay".equals(event.getKey()))
 		{
+			farmingLoadout.invalidate();
+			timerManager.invalidateView();
 			patchPanel.requestRebuild();
 		}
 	}
@@ -258,14 +458,15 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 	@Subscribe
 	public void onWidgetLoaded(WidgetLoaded event)
 	{
+		if (!ensureCharacter()) { return; }
 		if (event.getGroupId() == InterfaceID.BANKMAIN)
 		{
-			farmingLoadout.markBankScanned();
+			captureStorage(InventoryID.BANK);
 			bankChecklistFilter.addButton();
 		}
 		else if (event.getGroupId() == InterfaceID.SEED_VAULT)
 		{
-			farmingLoadout.markSeedVaultScanned();
+			captureStorage(InventoryID.SEED_VAULT);
 		}
 	}
 
@@ -281,7 +482,7 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 	@Subscribe(priority = -200)
 	public void onScriptCallbackEvent(ScriptCallbackEvent event)
 	{
-		if ("bankSearchFilter".equals(event.getEventName()))
+		if (enabled && session.accepts(session.current(), configManager.getRSProfileKey()) && "bankSearchFilter".equals(event.getEventName()))
 		{
 			bankChecklistFilter.filterBankItem();
 		}
@@ -290,6 +491,7 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 	@Subscribe
 	public void onScriptPostFired(ScriptPostFired event)
 	{
+		if (!enabled) { return; }
 		if (event.getScriptId() == ScriptID.BANKMAIN_SIZE_CHECK
 			|| event.getScriptId() == ScriptID.BANKMAIN_FINISHBUILDING
 			|| event.getScriptId() == ScriptID.BANKMAIN_POPUP_TAB_DRAW)
@@ -301,14 +503,14 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 
 	Set<GameObject> getPatchObjects()
 	{
-		return Collections.unmodifiableSet(patchObjects);
+		return patchObjectView;
 	}
 
 	PatchType getPatchType(GameObject object)
 	{
 		PatchType patchType = getRecognizedPatchType(object);
-		String location = PatchLocationCatalog.name(object.getWorldLocation());
-		return patchType != null && PatchLocationSelection.isEnabled(config, location) ? patchType : null;
+		return patchType != null && PatchLocationSelection.isEnabled(config,
+			PatchLocationCatalog.name(object.getWorldLocation())) ? patchType : null;
 	}
 
 	private PatchType getRecognizedPatchType(GameObject object)
@@ -318,7 +520,7 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 			return null;
 		}
 		ObjectComposition composition = client.getObjectDefinition(object.getId());
-		if (composition.getImpostorIds() != null)
+		if (composition != null && composition.getImpostorIds() != null)
 		{
 			composition = composition.getImpostor();
 		}
@@ -355,7 +557,7 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 			return null;
 		}
 		ObjectComposition composition = client.getObjectDefinition(object.getId());
-		if (composition.getImpostorIds() != null)
+		if (composition != null && composition.getImpostorIds() != null)
 		{
 			composition = composition.getImpostor();
 		}
@@ -372,6 +574,7 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 	WorldPoint getPatchAnchor(PatchType patchType, WorldPoint clicked)
 	{
 		GameObject seed = null;
+		List<GameObject> eligible = new ArrayList<>();
 		int nearest = Integer.MAX_VALUE;
 		for (GameObject object : patchObjects)
 		{
@@ -379,6 +582,7 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 			{
 				continue;
 			}
+			eligible.add(object);
 			WorldPoint point = object.getWorldLocation();
 			int distance = Math.max(Math.abs(point.getX() - clicked.getX()), Math.abs(point.getY() - clicked.getY()));
 			if (distance < nearest)
@@ -400,9 +604,9 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 		{
 			GameObject current = queue.removeFirst();
 			WorldPoint currentPoint = current.getWorldLocation();
-			for (GameObject candidate : patchObjects)
+			for (GameObject candidate : eligible)
 			{
-				if (connected.contains(candidate) || getPatchType(candidate) != patchType
+				if (connected.contains(candidate)
 					|| candidate.getWorldView() != current.getWorldView() || candidate.getPlane() != current.getPlane())
 				{
 					continue;

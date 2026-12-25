@@ -14,11 +14,13 @@ final class PatchLocationCatalog
 
 	static String name(WorldPoint point)
 	{
-		if (point.getRegionID() == 12083 && point.getY() < 3272)
+		int region = point.getRegionID();
+		if (region == 12083 && point.getY() < 3272)
 		{
 			return "Port Sarim";
 		}
-		return NAMES.getOrDefault(point.getRegionID(), "Region " + point.getRegionID());
+		String name = NAMES.get(region);
+		return name != null ? name : "Region " + region;
 	}
 
 	static int routeRank(PatchTimer timer)

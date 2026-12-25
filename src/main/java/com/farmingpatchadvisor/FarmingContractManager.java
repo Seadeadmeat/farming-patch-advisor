@@ -20,7 +20,8 @@ final class FarmingContractManager
 
 	private final Client client;
 	private final ConfigManager configManager;
-	private FarmingContract contract;
+	private volatile FarmingContract contract;
+	private volatile String loadedProfile;
 
 	@Inject
 	private FarmingContractManager(Client client, ConfigManager configManager)
@@ -31,22 +32,24 @@ final class FarmingContractManager
 
 	FarmingContract getContract()
 	{
-		return contract;
+		return hasCurrentProfile() ? contract : null;
 	}
 
 	void unload()
 	{
+		loadedProfile = null;
 		contract = null;
 	}
 
-	void load()
+	void load(String profile)
 	{
 		unload();
-		if (configManager.getRSProfileKey() == null)
+		if (profile == null)
 		{
 			return;
 		}
-		String stored = configManager.getRSProfileConfiguration(CONFIG_GROUP, CONTRACT_KEY);
+		loadedProfile = profile;
+		String stored = configManager.getConfiguration(CONFIG_GROUP, profile, CONTRACT_KEY);
 		if (NO_CONTRACT.equals(stored))
 		{
 			contract = null;
@@ -68,8 +71,12 @@ final class FarmingContractManager
 			}
 		}
 
-		String timeTracking = configManager.getRSProfileConfiguration(
-			TIME_TRACKING_GROUP, TIME_TRACKING_CONTRACT_KEY);
+		if (stored != null)
+		{
+			SavedRecords.preserve(configManager, CONFIG_GROUP, profile, CONTRACT_KEY, stored);
+		}
+		String timeTracking = configManager.getConfiguration(
+			TIME_TRACKING_GROUP, profile, TIME_TRACKING_CONTRACT_KEY);
 		if (timeTracking != null)
 		{
 			try
@@ -89,9 +96,10 @@ final class FarmingContractManager
 
 	boolean checkJaneDialogue()
 	{
+		if (!hasCurrentProfile()) { return false; }
 		Widget head = client.getWidget(InterfaceID.ChatLeft.HEAD);
 		Widget text = client.getWidget(InterfaceID.ChatLeft.TEXT);
-		if (head == null || text == null || head.getModelId() != NpcID.FARMING_GUILD_MASTER)
+		if (head == null || text == null || head.isHidden() || text.isHidden() || text.getText() == null || head.getModelId() != NpcID.FARMING_GUILD_MASTER)
 		{
 			return false;
 		}
@@ -108,6 +116,7 @@ final class FarmingContractManager
 
 	boolean checkGameMessage(String message)
 	{
+		if (!hasCurrentProfile() || message == null) { return false; }
 		String text = Text.removeTags(message);
 		return (FarmingContractCatalog.isCancelled(text)
 			|| FarmingContractCatalog.isRewarded(text)) && setContract(null);
@@ -124,13 +133,19 @@ final class FarmingContractManager
 		return true;
 	}
 
+	private boolean hasCurrentProfile()
+	{
+		String profile = loadedProfile;
+		return profile != null && profile.equals(configManager.getRSProfileKey());
+	}
+
 	private void persist(FarmingContract value)
 	{
-		if (configManager.getRSProfileKey() == null)
+		if (!hasCurrentProfile())
 		{
 			return;
 		}
-		configManager.setRSProfileConfiguration(CONFIG_GROUP, CONTRACT_KEY,
+		configManager.setConfiguration(CONFIG_GROUP, loadedProfile, CONTRACT_KEY,
 			value == null ? NO_CONTRACT : Integer.toString(value.getCrop().getItemId()));
 	}
 

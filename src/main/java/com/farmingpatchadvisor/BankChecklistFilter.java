@@ -26,22 +26,23 @@ final class BankChecklistFilter
 	private final Client client;
 	private final BankSearch bankSearch;
 	private final FarmingLoadout farmingLoadout;
-	private final FarmingPatchAdvisorConfig config;
 	private Widget button;
 	private boolean active;
+	private boolean enabled;
+
+	void enable() { enabled = true; }
 
 	@Inject
-	private BankChecklistFilter(Client client, BankSearch bankSearch, FarmingLoadout farmingLoadout,
-		FarmingPatchAdvisorConfig config)
+	private BankChecklistFilter(Client client, BankSearch bankSearch, FarmingLoadout farmingLoadout)
 	{
 		this.client = client;
 		this.bankSearch = bankSearch;
 		this.farmingLoadout = farmingLoadout;
-		this.config = config;
 	}
 
 	void addButton()
 	{
+		if (!enabled) { return; }
 		Widget bankRoot = client.getWidget(InterfaceID.Bankmain.UNIVERSE);
 		Widget itemsContainer = client.getWidget(InterfaceID.Bankmain.ITEMS_CONTAINER);
 		if (bankRoot == null || itemsContainer == null)
@@ -50,6 +51,11 @@ final class BankChecklistFilter
 		}
 		if (button != null && containsChild(bankRoot, button))
 		{
+			button.setHidden(false);
+			button.setHasListener(true);
+			button.setOnOpListener((JavaScriptCallback) event -> toggle());
+			button.setTextColor(active ? ACTIVE_COLOR : INACTIVE_COLOR);
+			button.setAction(0, active ? "Show all bank items" : "Show farm-run items");
 			repositionButton();
 			return;
 		}
@@ -112,16 +118,31 @@ final class BankChecklistFilter
 
 	void removeButton()
 	{
+		enabled = false;
 		if (button != null)
 		{
 			button.setHidden(true);
-			button = null;
+			button.setOnOpListener((Object[]) null);
+			button.setHasListener(false);
 		}
 		if (active)
 		{
 			active = false;
 			bankSearch.layoutBank();
 		}
+	}
+
+	void resetForCharacter()
+	{
+		if (!active) { return; }
+		active = false;
+		if (button != null)
+		{
+			button.setTextColor(INACTIVE_COLOR);
+			button.setAction(0, "Show farm-run items");
+		}
+		Widget root = client.getWidget(InterfaceID.Bankmain.UNIVERSE);
+		if (root != null && !root.isHidden()) { bankSearch.layoutBank(); }
 	}
 
 	void onBankClosed()
@@ -132,25 +153,43 @@ final class BankChecklistFilter
 
 	void filterBankItem()
 	{
-		if (!active)
+		long benchmarkStart = BenchmarkProbe.begin();
+		boolean failed = false;
+		try
+		{
+			filterBankItemMeasured();
+		}
+		catch (RuntimeException | Error ex)
+		{
+			failed = true;
+			throw ex;
+		}
+		finally
+		{
+			BenchmarkProbe.end(BenchmarkProbe.Metric.BANK_FILTER, benchmarkStart, failed);
+		}
+	}
+
+	private void filterBankItemMeasured()
+	{
+		if (!enabled || !active)
 		{
 			return;
 		}
 		int[] stack = client.getIntStack();
 		int size = client.getIntStackSize();
-		if (size < 2)
+		if (stack == null || size < 2 || size > stack.length)
 		{
 			return;
 		}
 		int itemId = stack[size - 1];
-		Set<Integer> checklistIds = farmingLoadout.bankChecklistItemIds(
-			config.includeCompost(), config.checklistTools(), config.checklistPayments(),
-			ChecklistPatch.selected(config));
+		Set<Integer> checklistIds = farmingLoadout.bankFilterIds();
 		stack[size - 2] = checklistIds.contains(itemId) ? 1 : 0;
 	}
 
 	private void toggle()
 	{
+		if (!enabled) { return; }
 		active = !active;
 		if (button != null)
 		{

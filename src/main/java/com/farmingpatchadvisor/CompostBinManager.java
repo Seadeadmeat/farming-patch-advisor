@@ -30,8 +30,14 @@ final class CompostBinManager
 	private final Client client;
 	private final ConfigManager configManager;
 	private final FarmingPatchAdvisorConfig config;
+	private volatile long revision;
+	private String loadedProfile;
+
+	long revision() { return revision; }
+
 	private final Map<CompostBinLocation, CompostBinState> states = new EnumMap<>(CompostBinLocation.class);
 	private final Set<GameObject> objects = new HashSet<>();
+	private Collection<GameObject> objectView = Collections.emptyList();
 
 	@Inject
 	private CompostBinManager(Client client, ConfigManager configManager, FarmingPatchAdvisorConfig config)
@@ -41,73 +47,72 @@ final class CompostBinManager
 		this.config = config;
 	}
 
-	synchronized void load()
+	synchronized void load(String profile)
 	{
+		revision++;
 		states.clear();
-		if (configManager.getRSProfileKey() == null)
+		loadedProfile = profile;
+		if (profile == null)
 		{
 			return;
 		}
-		String stored = configManager.getRSProfileConfiguration(CONFIG_GROUP, CONFIG_KEY);
+		String stored = configManager.getConfiguration(CONFIG_GROUP, profile, CONFIG_KEY);
 		if (stored == null || stored.isEmpty())
 		{
 			return;
 		}
-		for (String record : stored.split(";"))
+		SavedRecords.Result<CompostBinState> decoded = SavedRecords.decode(stored, FarmingSaveCodec::compost);
+		if (decoded.rejected > 0)
 		{
-			try
+			SavedRecords.preserve(configManager, CONFIG_GROUP, profile, CONFIG_KEY, stored);
+			log.debug("Ignored {} malformed compost records; original retained for recovery", decoded.rejected);
+		}
+		for (CompostBinState state : decoded.valid)
+		{
+			CompostBinState previous = states.get(state.getLocation());
+			if (previous == null || !state.getObservedAt().isBefore(previous.getObservedAt()))
 			{
-				String[] fields = record.split(",");
-				CompostBinLocation location = CompostBinLocation.valueOf(fields[0]);
-				CompostProduct product = CompostProduct.valueOf(fields[1]);
-				CompostBinPhase phase = CompostBinPhase.valueOf(fields[2]);
-				int amount = Integer.parseInt(fields[3]);
-				int stage = Integer.parseInt(fields[4]);
-				Instant observedAt = Instant.ofEpochMilli(Long.parseLong(fields[5]));
-				Instant readyAt = "-".equals(fields[6]) ? null
-					: Instant.ofEpochMilli(Long.parseLong(fields[6]));
-				states.put(location, new CompostBinState(location, product, phase,
-					amount, stage, observedAt, readyAt));
-			}
-			catch (RuntimeException ex)
-			{
-				log.debug("Ignoring malformed compost-bin state", ex);
+				states.put(state.getLocation(), state);
 			}
 		}
 	}
 
 	synchronized void unload()
 	{
+		loadedProfile = null;
+		revision++;
 		states.clear();
 		objects.clear();
+		objectView = Collections.emptyList();
 	}
 
 	synchronized void clearObjects()
 	{
 		objects.clear();
+		objectView = Collections.emptyList();
 	}
 
 	synchronized void onGameObjectSpawned(GameObject object)
 	{
 		if (isCompostBinObject(object))
 		{
-			objects.add(object);
+			if (objects.add(object)) { objectView = List.copyOf(objects); }
 		}
 	}
 
 	synchronized void onGameObjectDespawned(GameObject object)
 	{
-		objects.remove(object);
+		if (objects.remove(object)) { objectView = List.copyOf(objects); }
 	}
 
 	synchronized Collection<GameObject> getObjects()
 	{
-		return Collections.unmodifiableList(new ArrayList<>(objects));
+		return objectView;
 	}
 
 	synchronized CompostBinState getState(CompostBinLocation location)
 	{
-		return states.get(location);
+		return hasCurrentProfile() ? states.get(location) : null;
 	}
 
 	synchronized List<CompostBinLocation> enabledLocations()
@@ -129,14 +134,15 @@ final class CompostBinManager
 
 	synchronized void observeCurrentLocation()
 	{
-		if (!config.enableCompostBins() || client.getGameState() != GameState.LOGGED_IN
+		if (!hasCurrentProfile() || !config.enableCompostBins() || client.getGameState() != GameState.LOGGED_IN
 			|| client.getLocalPlayer() == null)
 		{
 			return;
 		}
 		WorldPoint player = client.getLocalPlayer().getWorldLocation();
 		CompostBinLocation location = CompostBinLocation.at(player);
-		if (location == null || !location.isEnabled(config))
+		if (location == null || !location.isEnabled(config)
+			|| objects.stream().noneMatch(object -> location.contains(object.getWorldLocation())))
 		{
 			return;
 		}
@@ -150,7 +156,7 @@ final class CompostBinManager
 		CompostBinState previous = states.get(location);
 		Instant observedAt = now;
 		Instant readyAt = readyAt(decoded, now);
-		if (sameState(previous, decoded))
+		if (keepPreviousEstimate(previous, decoded, now))
 		{
 			observedAt = previous.getObservedAt();
 			readyAt = previous.getReadyAt();
@@ -166,12 +172,14 @@ final class CompostBinManager
 
 	synchronized void clear()
 	{
+		if (!hasCurrentProfile()) { return; }
 		states.clear();
 		save();
 	}
 
 	synchronized void reset(CompostBinLocation location)
 	{
+		if (!hasCurrentProfile()) { return; }
 		states.remove(location);
 		save();
 	}
@@ -185,7 +193,7 @@ final class CompostBinManager
 		CompostTarget target = config.compostTarget();
 		for (CompostBinLocation location : enabledLocations())
 		{
-			CompostBinState state = states.get(location);
+			CompostBinState state = getState(location);
 			if (state == null || state.getPhase() == CompostBinPhase.EMPTY)
 			{
 				ingredients += location.getCapacity();
@@ -290,6 +298,13 @@ final class CompostBinManager
 		return now.plus(COMPOST_STAGE.multipliedBy(stagesRemaining));
 	}
 
+	// The live game state wins over an elapsed estimate when a bin is still processing.
+	static boolean keepPreviousEstimate(CompostBinState previous, CompostBinCodec.Decoded decoded, Instant now)
+	{
+		return sameState(previous, decoded) && (decoded.getPhase() != CompostBinPhase.PROCESSING
+			|| previous.getReadyAt() != null && now.isBefore(previous.getReadyAt()));
+	}
+
 	private static boolean sameState(CompostBinState previous, CompostBinCodec.Decoded decoded)
 	{
 		return previous != null && previous.getProduct() == decoded.getProduct()
@@ -305,9 +320,15 @@ final class CompostBinManager
 			&& java.util.Objects.equals(first.getReadyAt(), second.getReadyAt());
 	}
 
+	private boolean hasCurrentProfile()
+	{
+		return loadedProfile != null && loadedProfile.equals(configManager.getRSProfileKey());
+	}
+
 	private void save()
 	{
-		if (configManager.getRSProfileKey() == null)
+		revision++;
+		if (!hasCurrentProfile())
 		{
 			return;
 		}
@@ -315,14 +336,8 @@ final class CompostBinManager
 		for (CompostBinState state : states.values())
 		{
 			if (value.length() > 0) value.append(';');
-			value.append(state.getLocation().name()).append(',')
-				.append(state.getProduct().name()).append(',')
-				.append(state.getPhase().name()).append(',')
-				.append(state.getAmount()).append(',')
-				.append(state.getStage()).append(',')
-				.append(state.getObservedAt().toEpochMilli()).append(',')
-				.append(state.getReadyAt() == null ? "-" : state.getReadyAt().toEpochMilli());
+			value.append(FarmingSaveCodec.compostRecord(state));
 		}
-		configManager.setRSProfileConfiguration(CONFIG_GROUP, CONFIG_KEY, value.toString());
+		configManager.setConfiguration(CONFIG_GROUP, loadedProfile, CONFIG_KEY, value.toString());
 	}
 }

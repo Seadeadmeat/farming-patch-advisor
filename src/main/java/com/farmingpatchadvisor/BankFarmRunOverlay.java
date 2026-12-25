@@ -46,6 +46,25 @@ final class BankFarmRunOverlay extends OverlayPanel
 	@Override
 	public Dimension render(Graphics2D graphics)
 	{
+		long benchmarkStart = BenchmarkProbe.begin();
+		boolean failed = false;
+		try
+		{
+			return renderMeasured(graphics);
+		}
+		catch (RuntimeException | Error ex)
+		{
+			failed = true;
+			throw ex;
+		}
+		finally
+		{
+			BenchmarkProbe.end(BenchmarkProbe.Metric.BANK_OVERLAY, benchmarkStart, failed);
+		}
+	}
+
+	private Dimension renderMeasured(Graphics2D graphics)
+	{
 		if (!config.showBankChecklistPanel())
 		{
 			return null;
@@ -65,10 +84,9 @@ final class BankFarmRunOverlay extends OverlayPanel
 
 		FarmRunFilter selected = runFilterState.getSelected();
 		List<FarmingLoadout.ChecklistItem> runChecklist = selected.isCompostOnly()
-			? java.util.Collections.emptyList() : farmingLoadout.checklist(config.includeCompost(),
-				config.checklistTools(), config.checklistPayments(), ChecklistPatch.selected(config));
+			? java.util.Collections.emptyList() : farmingLoadout.runChecklist();
 		List<FarmingLoadout.ChecklistItem> contractChecklist = selected.isCompostOnly()
-			? java.util.Collections.emptyList() : farmingLoadout.contractChecklist(config.checklistPayments());
+			? java.util.Collections.emptyList() : farmingLoadout.contractChecklist();
 		List<FarmingLoadout.ChecklistItem> compostChecklist = !seedVaultOpen
 			&& selected.includesCompost(config.includeCompostBinsInFarmRuns())
 			? farmingLoadout.compostChecklist() : java.util.Collections.emptyList();

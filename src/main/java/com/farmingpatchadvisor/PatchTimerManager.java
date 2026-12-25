@@ -24,7 +24,6 @@ import net.runelite.api.events.MenuOptionClicked;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.config.ConfigManager;
-import net.runelite.client.eventbus.Subscribe;
 
 @Slf4j
 @Singleton
@@ -35,6 +34,7 @@ final class PatchTimerManager
 	private static final Pattern GROWTH_STAGE = Pattern.compile(
 		"(?i)(?:growth\\s+stage\\s*)?(?<!\\d)(\\d+)\\s*(?:/|of)\\s*(\\d+)(?!\\d)");
 	private static final long INSPECTION_TIMEOUT_MILLIS = 10_000L;
+	private static final long ACTION_TIMEOUT_MILLIS = 30_000L;
 	private static final int SAME_PATCH_DISTANCE = 1;
 	private static final int COMPLETION_DISTANCE = 4;
 
@@ -42,10 +42,23 @@ final class PatchTimerManager
 	private final ConfigManager configManager;
 	private final FarmingPatchAdvisorConfig config;
 	private final FarmingPatchAdvisorPlugin plugin;
+	private volatile long revision;
+	private String loadedProfile;
+	private final java.util.concurrent.atomic.AtomicLong viewRevision = new java.util.concurrent.atomic.AtomicLong();
+	private long sortedRevision = -1;
+	private long sortedViewRevision = -1;
+	private List<PatchTimer> sortedTimers = java.util.Collections.emptyList();
+
+	void invalidateView() { viewRevision.incrementAndGet(); }
+
+	long revision() { return revision; }
+
 	private final Map<String, PatchTimer> timers = new LinkedHashMap<>();
+	private final TimerLookupCache timerLookupCache = new TimerLookupCache();
 	private final Map<String, CareState> pendingCare = new LinkedHashMap<>();
 	private final Map<String, PendingCareAction> pendingCareActions = new LinkedHashMap<>();
 	private final Map<String, PendingHarvest> pendingHarvests = new LinkedHashMap<>();
+	private final Map<String, PendingPlanting> pendingPlantings = new LinkedHashMap<>();
 	private Inspection inspection;
 
 	@Inject
@@ -58,20 +71,21 @@ final class PatchTimerManager
 		this.config = config;
 	}
 
-	synchronized void load()
+	synchronized void load(String profile)
 	{
 		unload();
-		if (configManager.getRSProfileKey() == null)
+		loadedProfile = profile;
+		if (profile == null)
 		{
 			return;
 		}
-		String stored = configManager.getRSProfileConfiguration(CONFIG_GROUP, CONFIG_KEY);
+		String stored = configManager.getConfiguration(CONFIG_GROUP, profile, CONFIG_KEY);
 		if (stored == null)
 		{
 			stored = configManager.getConfiguration(CONFIG_GROUP, CONFIG_KEY);
 			if (stored != null)
 			{
-				configManager.setRSProfileConfiguration(CONFIG_GROUP, CONFIG_KEY, stored);
+				configManager.setConfiguration(CONFIG_GROUP, profile, CONFIG_KEY, stored);
 				configManager.unsetConfiguration(CONFIG_GROUP, CONFIG_KEY);
 			}
 		}
@@ -80,40 +94,18 @@ final class PatchTimerManager
 			return;
 		}
 
-		boolean correctedHardwoodTimer = false;
-		for (String record : stored.split(";"))
+		SavedRecords.Result<PatchTimer> decoded = SavedRecords.decode(stored, FarmingSaveCodec::timer);
+		if (decoded.rejected > 0)
 		{
-			try
-			{
-				String[] fields = record.split(",");
-				WorldPoint location = new WorldPoint(
-					Integer.parseInt(fields[0]), Integer.parseInt(fields[1]), Integer.parseInt(fields[2]));
-				PatchType patchType = PatchType.valueOf(fields[3]);
-				Crop crop = CropCatalog.findByItemId(Integer.parseInt(fields[4]));
-				if (crop == null)
-				{
-					continue;
-				}
-				boolean plantedTimer = fields.length < 8 || "P".equals(fields[7]);
-				int observedStage = fields.length >= 10 ? Integer.parseInt(fields[8]) : -1;
-				int totalStages = fields.length >= 10 ? Integer.parseInt(fields[9]) : -1;
-				boolean dead = fields.length >= 11 && "D".equals(fields[10]);
-				boolean diseased = fields.length >= 11 && "S".equals(fields[10]);
-				boolean picked = fields.length >= 11 && "K".equals(fields[10]);
-				boolean compostApplied = fields.length >= 12 && "C".equals(fields[11]);
-				boolean watered = fields.length >= 13 && "W".equals(fields[12]);
-				PatchTimer timer = new PatchTimer(location, patchType, crop,
-					Instant.ofEpochMilli(Long.parseLong(fields[5])),
-					Instant.ofEpochMilli(Long.parseLong(fields[6])), plantedTimer, observedStage,
-					 totalStages, dead, diseased, compostApplied, watered, picked);
-				PatchTimer corrected = correctLegacyHardwoodTimer(timer);
-				correctedHardwoodTimer |= corrected != timer;
-				loadTimer(corrected);
-			}
-			catch (RuntimeException ex)
-			{
-				log.debug("Ignoring malformed farming patch timer", ex);
-			}
+			SavedRecords.preserve(configManager, CONFIG_GROUP, profile, CONFIG_KEY, stored);
+			log.debug("Ignored {} malformed farming timer records; original retained for recovery", decoded.rejected);
+		}
+		boolean correctedHardwoodTimer = false;
+		for (PatchTimer timer : decoded.valid)
+		{
+			PatchTimer corrected = correctLegacyHardwoodTimer(timer);
+			correctedHardwoodTimer |= corrected != timer;
+			loadTimer(corrected);
 		}
 		if (correctedHardwoodTimer)
 		{
@@ -168,15 +160,37 @@ final class PatchTimerManager
 
 	synchronized void unload()
 	{
+		revision++;
+		timerLookupCache.clear();
+		loadedProfile = null;
 		timers.clear();
+		sortedTimers = java.util.Collections.emptyList();
+		clearTransientActions();
+	}
+
+	synchronized void clearTransientActions()
+	{
 		pendingCare.clear();
 		pendingCareActions.clear();
 		pendingHarvests.clear();
+		pendingPlantings.clear();
 		inspection = null;
 	}
 
+	private boolean hasCurrentProfile()
+	{
+		return loadedProfile != null && loadedProfile.equals(configManager.getRSProfileKey());
+	}
+
+
 	synchronized Collection<PatchTimer> getTimers()
 	{
+		if (!hasCurrentProfile()) { return java.util.Collections.emptyList(); }
+		long view = viewRevision.get();
+		if (sortedRevision == revision && sortedViewRevision == view)
+		{
+			return sortedTimers;
+		}
 		List<PatchTimer> sorted = new ArrayList<>();
 		for (PatchTimer timer : timers.values())
 		{
@@ -188,11 +202,15 @@ final class PatchTimerManager
 		sorted.sort(Comparator.comparingInt(PatchLocationCatalog::routeRank)
 			.thenComparing(timer -> PatchLocationCatalog.name(timer.getPatchLocation()))
 			.thenComparing(PatchTimer::getReadyAt));
-		return sorted;
+		sortedTimers = List.copyOf(sorted);
+		sortedRevision = revision;
+		sortedViewRevision = view;
+		return sortedTimers;
 	}
 
 	synchronized boolean hasDiseasedPatch(boolean secateursOnly)
 	{
+		if (!hasCurrentProfile()) { return false; }
 		for (PatchTimer timer : timers.values())
 		{
 			if (timer.isDiseased() && (!secateursOnly || PatchRemedy.usesSecateurs(timer.getPatchType())))
@@ -205,17 +223,29 @@ final class PatchTimerManager
 
 	synchronized PatchTimer findTimer(WorldPoint location, PatchType patchType, int maximumDistance)
 	{
-		return findSamePatch(location, patchType, maximumDistance);
+		return hasCurrentProfile() ? cachedTimer(location, patchType, maximumDistance) : null;
 	}
 
 	synchronized PatchTimer findTimer(WorldPoint location, int maximumDistance)
 	{
-		return findNearestTimer(location, maximumDistance);
+		return hasCurrentProfile() ? cachedTimer(location, null, maximumDistance) : null;
 	}
 
-	@Subscribe
+	private PatchTimer cachedTimer(WorldPoint location, PatchType type, int distance)
+	{
+		return timerLookupCache.find(location, type, distance, () -> type == null
+			? findNearestTimer(location, distance) : findSamePatch(location, type, distance));
+	}
+
 	public synchronized void onMenuOptionClicked(MenuOptionClicked event)
 	{
+		if (!hasCurrentProfile()) { return; }
+		if (event.isConsumed()) { return; }
+		if (isGameObjectAction(event.getMenuAction()) || event.getMenuAction() == MenuAction.WIDGET_TARGET_ON_GAME_OBJECT)
+		{
+			// New object interactions supersede the previous multi-message inspection.
+			inspection = null;
+		}
 		if ("Check-health".equalsIgnoreCase(event.getMenuOption()) && isGameObjectAction(event.getMenuAction()))
 		{
 			markCompletedPatch(event);
@@ -268,13 +298,16 @@ final class PatchTimerManager
 		}
 
 		ObjectComposition composition = client.getObjectDefinition(event.getId());
-		if (composition.getImpostorIds() != null)
+		if (composition != null && composition.getImpostorIds() != null)
 		{
 			composition = composition.getImpostor();
 		}
 		PatchType patchType = composition == null ? null
 			: PatchClassifier.classify(event.getId(), composition.getName());
-		if (patchType == null || patchType != crop.getPatchType())
+		if (patchType == null || patchType != crop.getPatchType()
+			|| hasHarvestAction(composition.getActions()) || containsAction(composition.getActions(), "Check-health")
+			|| isDeadObjectState(composition.getName(), composition.getActions())
+			|| isDiseasedObjectState(composition.getName(), composition.getActions()))
 		{
 			return;
 		}
@@ -285,44 +318,101 @@ final class PatchTimerManager
 			return;
 		}
 		WorldPoint anchor = plugin.getPatchAnchor(patchType, clicked);
-		PatchTimer nearby = findSamePatch(anchor, patchType, SAME_PATCH_DISTANCE);
-		if (nearby != null)
+		pendingPlantings.put(timerKey(anchor, patchType),
+			new PendingPlanting(anchor, clicked, crop, composition.getId(), System.currentTimeMillis()));
+		// The click is only an intent. Wait for the game to expose a changed growing object.
+	}
+
+	private boolean confirmPlanting(WorldPoint point, PatchType type, int objectStateId, String name, String[] actions)
+	{
+		if (pendingPlantings.isEmpty()) { return false; }
+		PendingPlanting planting = pendingPlantings.get(timerKey(point, type));
+		if (planting == null)
 		{
-			timers.remove(nearby.key());
-			pendingHarvests.remove(nearby.key());
+			// A multi-tile patch can expose its clicked tile rather than its canonical anchor.
+			for (PendingPlanting candidate : pendingPlantings.values())
+			{
+				if (candidate.clicked.equals(point) && candidate.crop.getPatchType() == type)
+				{
+					planting = candidate;
+					break;
+				}
+			}
 		}
-		Instant plantedAt = Instant.now();
-		CareState care = pendingCare.remove(timerKey(anchor, patchType));
-		PatchTimer timer = new PatchTimer(anchor, patchType, crop, plantedAt,
-			plantedAt.plus(CropGrowthTimes.forCrop(crop)), true, -1, -1, false, false,
+		if (planting == null || !planting.confirms(objectStateId, name, actions, System.currentTimeMillis()))
+		{
+			return false;
+		}
+		String key = timerKey(planting.anchor, type);
+		pendingPlantings.remove(key);
+		PatchTimer previous = findSamePatch(planting.anchor, type, SAME_PATCH_DISTANCE);
+		if (previous != null)
+		{
+			timers.remove(previous.key());
+			pendingHarvests.remove(previous.key());
+			pendingCareActions.remove(previous.key());
+		}
+		CareState care = pendingCare.remove(key);
+		Instant observed = Instant.now();
+		PatchTimer timer = new PatchTimer(planting.anchor, type, planting.crop, observed,
+			observed.plus(CropGrowthTimes.forCrop(planting.crop)), true, -1, -1, false, false,
 			care != null && care.compostApplied, care != null && care.watered);
 		timers.put(timer.key(), timer);
 		save();
-		log.debug("Started farming timer for {} at {}", crop.getName(), anchor);
+		log.debug("Confirmed farming timer for {} at {}", planting.crop.getName(), planting.anchor);
+		return true;
+	}
+
+	static final class PendingPlanting
+	{
+		final WorldPoint anchor;
+		final WorldPoint clicked;
+		final Crop crop;
+		final int originalStateId;
+		final long startedAtMillis;
+
+		PendingPlanting(WorldPoint anchor, WorldPoint clicked, Crop crop, int originalStateId, long startedAtMillis)
+		{
+			this.anchor = anchor;
+			this.clicked = clicked;
+			this.crop = crop;
+			this.originalStateId = originalStateId;
+			this.startedAtMillis = startedAtMillis;
+		}
+
+		boolean confirms(int stateId, String name, String[] actions, long now)
+		{
+			if (!actionIsFresh(startedAtMillis, now, ACTION_TIMEOUT_MILLIS) || originalStateId == stateId
+				|| isEmptyPatchState(name, actions) || isDeadObjectState(name, actions)
+				|| isDiseasedObjectState(name, actions) || hasHarvestAction(actions)
+				|| !containsAction(actions, "Inspect"))
+			{
+				return false;
+			}
+			Crop observed = CropCatalog.findInText(name, crop.getPatchType());
+			return crop.equals(observed) || observed == null && PatchClassifier.classifyGrowing(name) == crop.getPatchType();
+		}
 	}
 
 	synchronized void onChatMessage(ChatMessage event)
 	{
+		if (!hasCurrentProfile()) { return; }
 		if (event.getType() != ChatMessageType.GAMEMESSAGE && event.getType() != ChatMessageType.SPAM)
 		{
 			return;
 		}
+		if (event.getMessage() == null) { return; }
 		String message = event.getMessage().replaceAll("<[^>]+>", "");
 		boolean compostConfirmed = isCompostedMessage(message);
 		boolean waterConfirmed = isWateredMessage(message);
-		if (compostConfirmed)
-		{
-			confirmMostRecentCareAction(true);
-		}
-		if (waterConfirmed)
-		{
-			confirmMostRecentCareAction(false);
-		}
-		if (inspection == null || System.currentTimeMillis() - inspection.startedAtMillis > INSPECTION_TIMEOUT_MILLIS)
+		if (inspection == null || !actionIsFresh(inspection.startedAtMillis, System.currentTimeMillis(), INSPECTION_TIMEOUT_MILLIS))
 		{
 			inspection = null;
+			if (compostConfirmed) { confirmMostRecentCareAction(true); }
+			if (waterConfirmed) { confirmMostRecentCareAction(false); }
 			return;
 		}
+		// Inspection state messages describe the inspected patch, not an older pending care action.
 		if (compostConfirmed)
 		{
 			inspection.compostApplied = true;
@@ -368,12 +458,13 @@ final class PatchTimerManager
 
 	synchronized void onPatchObjectSpawned(GameObject object)
 	{
+		if (!hasCurrentProfile() || (timers.isEmpty() && pendingPlantings.isEmpty())) { return; }
 		if (!PatchClassifier.isFarmRunPatchObject(object.getId()))
 		{
 			return;
 		}
 		ObjectComposition composition = client.getObjectDefinition(object.getId());
-		if (composition.getImpostorIds() != null)
+		if (composition != null && composition.getImpostorIds() != null)
 		{
 			composition = composition.getImpostor();
 		}
@@ -383,6 +474,11 @@ final class PatchTimerManager
 		boolean diseased = isDiseasedObjectState(name, actions);
 		boolean watered = isWateredObjectName(name);
 		PatchType patchType = PatchClassifier.classifyGrowing(object.getId(), name);
+		if (composition == null) { return; }
+		if (patchType != null && confirmPlanting(object.getWorldLocation(), patchType, composition.getId(), name, actions))
+		{
+			return;
+		}
 		if (patchType != null && !isKnownPatchLocation(object.getWorldLocation(), patchType))
 		{
 			return;
@@ -391,15 +487,18 @@ final class PatchTimerManager
 		{
 			return;
 		}
-		PatchTimer existing = patchType == null
-			? findNearestTimer(object.getWorldLocation(), COMPLETION_DISTANCE)
-			: findSamePatch(object.getWorldLocation(), patchType,
-				dead || diseased ? COMPLETION_DISTANCE : SAME_PATCH_DISTANCE);
+		PatchTimer existing = cachedTimer(object.getWorldLocation(), patchType,
+			patchType == null || dead || diseased ? COMPLETION_DISTANCE : SAME_PATCH_DISTANCE);
 		if (existing == null)
 		{
 			return;
 		}
 		PendingHarvest harvest = pendingHarvests.get(existing.key());
+		if (harvest != null && !actionIsFresh(harvest.startedAtMillis, System.currentTimeMillis(), ACTION_TIMEOUT_MILLIS))
+		{
+			pendingHarvests.remove(existing.key());
+			harvest = null;
+		}
 		if (harvest != null && composition != null
 			&& composition.getId() != harvest.objectStateId)
 		{
@@ -434,11 +533,10 @@ final class PatchTimerManager
 			dead = false;
 		}
 		PendingCareAction pending = pendingCareActions.get(existing.key());
-		if (pending != null && pending.watered
-			&& (watered || composition != null && composition.getId() != pending.objectStateId))
+		if (pending != null && actionIsFresh(pending.startedAtMillis, System.currentTimeMillis(), ACTION_TIMEOUT_MILLIS) && pending.watered && watered)
 		{
 			confirmCareAction(existing.key(), false);
-			existing = timers.get(existing.key());
+			existing = timers.getOrDefault(existing.key(), existing);
 		}
 		if (dead && existing.isPicked() && !hasExplicitDeadName(name))
 		{
@@ -459,6 +557,11 @@ final class PatchTimerManager
 			timers.put(existing.key(), healthyTimer(existing));
 			save();
 		}
+		else if (!dead && !diseased && existing.isPicked() && hasHarvestAction(actions))
+		{
+			timers.put(existing.key(), healthyTimer(existing));
+			save();
+		}
 		else if (watered && !existing.isWatered())
 		{
 			timers.put(existing.key(), withCare(existing, existing.isCompostApplied(), true));
@@ -468,22 +571,26 @@ final class PatchTimerManager
 
 	synchronized void clear()
 	{
+		if (!hasCurrentProfile()) { return; }
 		timers.clear();
-		pendingHarvests.clear();
+		clearTransientActions();
 		save();
 	}
 
 	synchronized void reset(String locationName, PatchType patchType)
 	{
+		if (!hasCurrentProfile()) { return; }
 		timers.values().removeIf(timer -> timer.getPatchType() == patchType
 			&& PatchLocationCatalog.name(timer.getPatchLocation()).equals(locationName));
-		pendingHarvests.keySet().retainAll(timers.keySet());
+		clearTransientActions();
 		save();
 	}
 
 	private void save()
 	{
-		if (configManager.getRSProfileKey() == null)
+		revision++;
+		timerLookupCache.clear();
+		if (!hasCurrentProfile())
 		{
 			return;
 		}
@@ -494,22 +601,9 @@ final class PatchTimerManager
 			{
 				value.append(';');
 			}
-			WorldPoint point = timer.getPatchLocation();
-			value.append(point.getX()).append(',')
-				.append(point.getY()).append(',')
-				.append(point.getPlane()).append(',')
-				.append(timer.getPatchType().name()).append(',')
-				.append(timer.getCrop().getItemId()).append(',')
-				.append(timer.getPlantedAt().toEpochMilli()).append(',')
-				.append(timer.getReadyAt().toEpochMilli()).append(',')
-				.append(timer.isPlantedTimer() ? 'P' : 'I').append(',')
-				.append(timer.getObservedStage()).append(',')
-				.append(timer.getTotalStages()).append(',')
-				.append(timer.isDead() ? 'D' : timer.isDiseased() ? 'S' : timer.isPicked() ? 'K' : 'A').append(',')
-				.append(timer.isCompostApplied() ? 'C' : 'N').append(',')
-				.append(timer.isWatered() ? 'W' : 'N');
+			value.append(FarmingSaveCodec.timerRecord(timer));
 		}
-		configManager.setRSProfileConfiguration(CONFIG_GROUP, CONFIG_KEY, value.toString());
+		configManager.setConfiguration(CONFIG_GROUP, loadedProfile, CONFIG_KEY, value.toString());
 	}
 
 	private void beginInspection(MenuOptionClicked event)
@@ -519,7 +613,7 @@ final class PatchTimerManager
 			return;
 		}
 		ObjectComposition composition = client.getObjectDefinition(event.getId());
-		if (composition.getImpostorIds() != null)
+		if (composition != null && composition.getImpostorIds() != null)
 		{
 			composition = composition.getImpostor();
 		}
@@ -554,7 +648,7 @@ final class PatchTimerManager
 			return;
 		}
 		ObjectComposition composition = client.getObjectDefinition(event.getId());
-		if (composition.getImpostorIds() != null)
+		if (composition != null && composition.getImpostorIds() != null)
 		{
 			composition = composition.getImpostor();
 		}
@@ -579,7 +673,7 @@ final class PatchTimerManager
 	private void markPickedPatch(MenuOptionClicked event)
 	{
 		ObjectComposition composition = client.getObjectDefinition(event.getId());
-		if (composition.getImpostorIds() != null)
+		if (composition != null && composition.getImpostorIds() != null)
 		{
 			composition = composition.getImpostor();
 		}
@@ -608,7 +702,7 @@ final class PatchTimerManager
 			return false;
 		}
 		ObjectComposition composition = client.getObjectDefinition(event.getId());
-		if (composition.getImpostorIds() != null)
+		if (composition != null && composition.getImpostorIds() != null)
 		{
 			composition = composition.getImpostor();
 		}
@@ -633,7 +727,7 @@ final class PatchTimerManager
 		}
 
 		ObjectComposition composition = client.getObjectDefinition(event.getId());
-		if (composition.getImpostorIds() != null)
+		if (composition != null && composition.getImpostorIds() != null)
 		{
 			composition = composition.getImpostor();
 		}
@@ -651,11 +745,14 @@ final class PatchTimerManager
 		WorldPoint anchor = plugin.getPatchAnchor(patchType, clicked);
 		PatchTimer existing = findSamePatch(anchor, patchType, SAME_PATCH_DISTANCE);
 		String key = existing == null ? timerKey(anchor, patchType) : existing.key();
-		PendingCareAction action = pendingCareActions.computeIfAbsent(key,
-			ignored -> new PendingCareAction());
+		PendingCareAction action = pendingCareActions.get(key);
+		if (action == null || !actionIsFresh(action.startedAtMillis, System.currentTimeMillis(), ACTION_TIMEOUT_MILLIS))
+		{
+			action = new PendingCareAction();
+			pendingCareActions.put(key, action);
+		}
 		action.compostApplied |= compost;
 		action.watered |= water;
-		action.objectStateId = composition == null ? event.getId() : composition.getId();
 		action.startedAtMillis = System.currentTimeMillis();
 		return true;
 	}
@@ -669,7 +766,7 @@ final class PatchTimerManager
 		{
 			PendingCareAction action = entry.getValue();
 			boolean matches = compost ? action.compostApplied : action.watered;
-			if (matches && now - action.startedAtMillis <= 30_000L && action.startedAtMillis >= latestTime)
+			if (matches && actionIsFresh(action.startedAtMillis, now, ACTION_TIMEOUT_MILLIS) && action.startedAtMillis >= latestTime)
 			{
 				latestKey = entry.getKey();
 				latestTime = action.startedAtMillis;
@@ -684,8 +781,9 @@ final class PatchTimerManager
 	private void confirmCareAction(String key, boolean compost)
 	{
 		PendingCareAction action = pendingCareActions.get(key);
-		if (action == null)
+		if (action == null || !actionIsFresh(action.startedAtMillis, System.currentTimeMillis(), ACTION_TIMEOUT_MILLIS))
 		{
+			pendingCareActions.remove(key);
 			return;
 		}
 		PatchTimer timer = timers.get(key);
@@ -718,11 +816,14 @@ final class PatchTimerManager
 	private void markCompletedPatch(MenuOptionClicked event)
 	{
 		ObjectComposition composition = client.getObjectDefinition(event.getId());
-		if (composition.getImpostorIds() != null)
+		if (composition != null && composition.getImpostorIds() != null)
 		{
 			composition = composition.getImpostor();
 		}
-		String name = composition == null ? "" : composition.getName();
+		if (composition == null || !containsAction(composition.getActions(), "Check-health")
+			|| isDeadObjectState(composition.getName(), composition.getActions())
+			|| isDiseasedObjectState(composition.getName(), composition.getActions())) { return; }
+		String name = composition.getName();
 		PatchType patchType = PatchClassifier.classifyGrowing(event.getId(), name);
 		if (patchType == null)
 		{
@@ -735,16 +836,18 @@ final class PatchTimerManager
 		}
 		WorldPoint anchor = plugin.getPatchAnchor(patchType, clicked);
 		PatchTimer existing = findSamePatch(anchor, patchType, COMPLETION_DISTANCE);
-		Crop crop = existing == null ? CropCatalog.findInText(name, patchType) : existing.getCrop();
+		Crop observed = CropCatalog.findInText(name, patchType);
+		Crop crop = observed != null ? observed : existing == null ? null : existing.getCrop();
 		if (crop == null)
 		{
 			return;
 		}
 		Instant now = Instant.now();
+		boolean sameCrop = existing != null && existing.getCrop().equals(crop);
 		PatchTimer completed = new PatchTimer(existing == null ? anchor : existing.getPatchLocation(),
-			patchType, crop, existing == null ? now : existing.getPlantedAt(), now,
-			existing != null && existing.isPlantedTimer(), 1, 1, false, false,
-			existing != null && existing.isCompostApplied(), existing != null && existing.isWatered());
+			patchType, crop, !sameCrop || existing.getPlantedAt().isAfter(now) ? now : existing.getPlantedAt(), now,
+			sameCrop && existing.isPlantedTimer(), 1, 1, false, false,
+			sameCrop && existing.isCompostApplied(), sameCrop && existing.isWatered());
 		if (existing != null)
 		{
 			timers.remove(existing.key());
@@ -762,16 +865,22 @@ final class PatchTimerManager
 		{
 			existing = findSamePatch(inspection.location, inspection.patchType, SAME_PATCH_DISTANCE);
 		}
-		if (existing != null && (existing.isDead() || existing.isDiseased()))
+		PatchTimer replaced = existing;
+		if (existing != null && !existing.getCrop().equals(inspection.crop))
+		{
+			// A new crop was observed at the same patch; never inherit its predecessor's care or timer.
+			existing = null;
+		}
+		boolean recovered = existing != null && (existing.isDead() || existing.isDiseased());
+		if (recovered)
 		{
 			existing = healthyTimer(existing);
-			timers.put(existing.key(), existing);
 		}
 		Instant observedAt = Instant.now();
 		if (existing != null && existing.isPlantedTimer() && !inspection.completed
 			&& observedAt.isBefore(existing.getReadyAt()))
 		{
-			if (inspection.compostApplied || inspection.watered)
+			if (recovered || inspection.compostApplied || inspection.watered)
 			{
 				timers.put(existing.key(), withCare(existing,
 					existing.isCompostApplied() || inspection.compostApplied,
@@ -782,11 +891,7 @@ final class PatchTimerManager
 		}
 		try
 		{
-			WorldPoint location = existing == null ? inspection.location : existing.getPatchLocation();
-			if (existing != null)
-			{
-				timers.remove(existing.key());
-			}
+			WorldPoint location = replaced == null ? inspection.location : replaced.getPatchLocation();
 			int currentStage = inspection.completed ? 1 : inspection.currentStage;
 			int totalStages = inspection.completed ? 1 : inspection.totalStages;
 			Instant readyAt = inspection.completed ? observedAt : observedAt.plus(
@@ -795,6 +900,7 @@ final class PatchTimerManager
 				observedAt, readyAt, false, currentStage, totalStages, false, false,
 				inspection.compostApplied || existing != null && existing.isCompostApplied(),
 				inspection.watered || existing != null && existing.isWatered());
+			if (replaced != null) { timers.remove(replaced.key()); }
 			timers.put(timer.key(), timer);
 			save();
 		}
@@ -812,14 +918,16 @@ final class PatchTimerManager
 		{
 			return;
 		}
-		if (existing != null)
+		if (existing != null && existing.getCrop().equals(crop))
 		{
 			timers.put(existing.key(), unhealthyTimer(existing, dead));
 		}
 		else
 		{
 			Instant now = Instant.now();
-			PatchTimer unhealthy = new PatchTimer(inspection.location, inspection.patchType, crop,
+			WorldPoint location = existing == null ? inspection.location : existing.getPatchLocation();
+			if (existing != null) { timers.remove(existing.key()); }
+			PatchTimer unhealthy = new PatchTimer(location, inspection.patchType, crop,
 				now, now, false, -1, -1, dead, !dead);
 			timers.put(unhealthy.key(), unhealthy);
 		}
@@ -882,8 +990,14 @@ final class PatchTimerManager
 	static int[] parseGrowthStage(String message)
 	{
 		Matcher matcher = GROWTH_STAGE.matcher(message == null ? "" : message);
-		return matcher.find() ? new int[]{Integer.parseInt(matcher.group(1)),
-			Integer.parseInt(matcher.group(2))} : null;
+		if (!matcher.find()) { return null; }
+		try
+		{
+			int current = Integer.parseInt(matcher.group(1));
+			int total = Integer.parseInt(matcher.group(2));
+			return current >= 1 && total >= current && total >= 2 ? new int[]{current, total} : null;
+		}
+		catch (NumberFormatException ex) { return null; }
 	}
 
 	static boolean isCompostedMessage(String message)
@@ -939,6 +1053,7 @@ final class PatchTimerManager
 
 	private static final class PendingHarvest
 	{
+		private final long startedAtMillis = System.currentTimeMillis();
 		private final int objectStateId;
 		private final boolean picked;
 
@@ -1042,7 +1157,7 @@ final class PatchTimerManager
 		}
 		for (PatchTimer timer : timers.values())
 		{
-			if (timer.getPatchType() == patchType
+			if (timer.getPatchType() == patchType && timer.getPatchLocation().getPlane() == location.getPlane()
 				&& PatchLocationCatalog.name(timer.getPatchLocation()).equals(locationName))
 			{
 				return timer;
@@ -1142,6 +1257,23 @@ final class PatchTimerManager
 			&& (patchType == PatchType.BUSH || patchType == PatchType.CACTUS);
 	}
 
+	static boolean actionIsFresh(long started, long now, long timeout)
+	{
+		return timeout >= 0 && now >= started && now - started >= 0 && now - started <= timeout;
+	}
+
+	synchronized void expireTransientActions()
+	{
+		long now = System.currentTimeMillis();
+		pendingCareActions.values().removeIf(action -> !actionIsFresh(action.startedAtMillis, now, ACTION_TIMEOUT_MILLIS));
+		pendingHarvests.values().removeIf(action -> !actionIsFresh(action.startedAtMillis, now, ACTION_TIMEOUT_MILLIS));
+		pendingPlantings.values().removeIf(action -> !actionIsFresh(action.startedAtMillis, now, ACTION_TIMEOUT_MILLIS));
+		if (inspection != null && !actionIsFresh(inspection.startedAtMillis, now, INSPECTION_TIMEOUT_MILLIS))
+		{
+			inspection = null;
+		}
+	}
+
 	private static final class CareState
 	{
 		private boolean compostApplied;
@@ -1152,7 +1284,6 @@ final class PatchTimerManager
 	{
 		private boolean compostApplied;
 		private boolean watered;
-		private int objectStateId;
 		private long startedAtMillis;
 	}
 
