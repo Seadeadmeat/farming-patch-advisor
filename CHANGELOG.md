@@ -1,5 +1,16 @@
 # Version history
 
+## V1.16 — Custom Route Manager
+
+- Save named routes by character and farm run. Create, duplicate, rename, delete,
+  preview or activate them from **Route & Teleports**.
+- Keep route edits as drafts until **Save changes** and show the selected route's
+  teleport requirements while editing.
+- Keep the V1.15.2 route active on upgrade when present, and preserve its original
+  save keys for rollback. Named routes use a separate versioned record.
+- Preserve disabled stops and valid teleport choices in named routes. Deleting an
+  active named route falls back to the previous saved route or the built-in default.
+
 ## V1.15.2 — Development benchmark suite
 
 - Opt-in development launcher flag adds a collapsible benchmark beneath the checklist, with manual scenario presets, timed capture, recent patch-render history and live sampled metrics.

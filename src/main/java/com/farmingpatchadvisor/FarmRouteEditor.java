@@ -42,20 +42,11 @@ final class FarmRouteEditor
 		{
 			run = availableRuns.contains(FarmRunFilter.ALL) ? FarmRunFilter.ALL : availableRuns.get(0);
 		}
-		List<FarmRunPatch> active = routes.activePatches(run);
-		if (active.isEmpty() && !routes.isCustom(run))
-		{
-			JOptionPane.showMessageDialog(parent, "Enable patches and locations in settings first.");
-			return;
-		}
 		DefaultListModel<FarmRunPatch> model = new DefaultListModel<>();
-		Map<FarmRunFilter, RouteDraft> drafts = new EnumMap<>(FarmRunFilter.class);
+		Map<FarmRunFilter, RouteLibraryDraft> drafts = new EnumMap<>(FarmRunFilter.class);
 		RouteEditorState state = new RouteEditorState(run);
-		RouteDraft initialDraft = createDraft(routes, run);
-		drafts.put(run, initialDraft);
-		state.choices = initialDraft.choices;
-		state.groups = initialDraft.groups;
-		initialDraft.patches.forEach(model::addElement);
+		state.library = routes.loadLibrary(profile, run);
+		drafts.put(run, state.library);
 		JList<FarmRunPatch> list = new JList<>(model);
 		list.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
 		list.setBackground(ColorScheme.DARKER_GRAY_COLOR);
@@ -75,16 +66,28 @@ final class FarmRouteEditor
 					index, selected, focus);
 			}
 		});
-		JComboBox<String> order = new JComboBox<>(new String[]{"Default", "Custom"});
-		order.setSelectedItem(initialDraft.custom ? "Custom" : "Default");
 		JComboBox<FarmRunFilter> runSelector = new JComboBox<>(availableRuns.toArray(new FarmRunFilter[0]));
 		runSelector.setSelectedItem(state.run);
+		JComboBox<String> routeSelector = new JComboBox<>();
+		routeSelector.setRenderer(new DefaultListCellRenderer()
+		{
+			@Override public Component getListCellRendererComponent(JList<?> l, Object value, int index,
+				boolean selected, boolean focus)
+			{
+				String id = (String) value;
+				String label = id == null ? "" : state.library.label(id);
+				if (id != null && id.equals(state.library.active())) { label += " (in use when saved)"; }
+				putClientProperty("html.disable", true);
+				return super.getListCellRendererComponent(l, label, index, selected, focus);
+			}
+		});
 		JComboBox<RouteTeleport> teleport = new JComboBox<>();
+		JLabel preview = new JLabel();
 		boolean[] loading = {false};
 		list.addListSelectionListener(e ->
 		{
 			FarmRunPatch p = list.getSelectedValue();
-			if (p != null)
+			if (!loading[0] && p != null)
 			{
 				loading[0] = true;
 				teleport.setModel(new DefaultComboBoxModel<>(RouteTeleport.viableValues(p)));
@@ -97,66 +100,118 @@ final class FarmRouteEditor
 			FarmRunPatch p = list.getSelectedValue();
 			if (!loading[0] && p != null)
 			{
-				state.choices.put(FarmRouteManager.key(p), (RouteTeleport) teleport.getSelectedItem());
-			}
-		});
-		order.addActionListener(e ->
-		{
-			if (loading[0])
-			{
-				return;
-			}
-			if ("Default".equals(order.getSelectedItem()))
-			{
-				RouteDraft defaults = createDraft(routes, state.run, routes.defaultPatches(state.run), false);
-				state.choices = defaults.choices;
-				state.groups = defaults.groups;
-				model.clear();
-				defaults.patches.forEach(model::addElement);
-				list.setSelectedIndex(0);
+				RouteTeleport choice = (RouteTeleport) teleport.getSelectedItem();
+				if (choice != null && state.library.editable())
+				{
+					String key = FarmRouteManager.key(p);
+					state.choices.put(key, choice);
+					state.editedTeleports.add(key);
+					showPreview(preview, state, model);
+				}
 			}
 		});
 		JButton up = new JButton("Move up");
 		JButton down = new JButton("Move down");
-		JButton newRoute = new JButton("New custom route");
-		JButton resetRoute = new JButton("Reset selected run");
+		JButton newRoute = new JButton("New…");
+		JButton duplicate = new JButton("Duplicate…");
+		JButton rename = new JButton("Rename…");
+		JButton delete = new JButton("Delete…");
+		JButton use = new JButton("Use for this run");
 		JButton addPatches = new JButton("Add patches...");
 		JButton removePatch = new JButton("Remove selected");
-		up.addActionListener(e -> move(model, list, list.getSelectedIndex() - 1, order));
-		down.addActionListener(e -> move(model, list, list.getSelectedIndex() + 1, order));
-		newRoute.addActionListener(e ->
+		Runnable refresh = () ->
 		{
-			model.clear();
-			teleport.setModel(new DefaultComboBoxModel<>());
-			order.setSelectedItem("Custom");
-		});
-		resetRoute.addActionListener(e ->
-		{
-			List<FarmRunPatch> defaults = routes.defaultPatches(state.run);
-			Map<String, RouteTeleport> resetChoices = new LinkedHashMap<>();
-			for (FarmRunPatch patch : defaults)
-			{
-				resetChoices.put(FarmRouteManager.key(patch), RouteTeleport.NONE);
-			}
-			RouteDraft reset = groupedDraft(defaults, resetChoices, false);
-			state.choices = reset.choices;
-			state.groups = reset.groups;
 			loading[0] = true;
+			RouteDraft draft = createDraft(routes, profile, state);
+			state.choices = new LinkedHashMap<>(draft.choices);
+			state.groups = draft.groups;
+			state.initial = draft;
+			state.editedTeleports.clear();
+			routeSelector.setModel(new DefaultComboBoxModel<>(state.library.options().toArray(new String[0])));
+			routeSelector.setSelectedItem(state.library.selected);
 			model.clear();
-			reset.patches.forEach(model::addElement);
-			order.setSelectedItem("Default");
+			draft.patches.forEach(model::addElement);
+			teleport.setModel(new DefaultComboBoxModel<>());
+			boolean editable = state.library.editable();
+			for (JButton button : List.of(up, down, addPatches, removePatch, rename, delete)) { button.setEnabled(editable); }
+			teleport.setEnabled(editable);
+			list.setDragEnabled(editable);
+			newRoute.setEnabled(!state.library.full());
+			duplicate.setEnabled(!state.library.full());
+			use.setEnabled(!state.library.selected.equals(state.library.active()));
 			loading[0] = false;
 			if (!model.isEmpty()) list.setSelectedIndex(0);
+			showPreview(preview, state, model);
+		};
+		Runnable store = () -> storeDraft(routes, state, model);
+		up.addActionListener(e -> { move(model, list, list.getSelectedIndex() - 1); showPreview(preview, state, model); });
+		down.addActionListener(e -> { move(model, list, list.getSelectedIndex() + 1); showPreview(preview, state, model); });
+		newRoute.addActionListener(e ->
+		{
+			String name = promptName(parent, state.library, null, "New route", "");
+			if (name == null) { return; }
+			store.run();
+			state.library.add(name, null);
+			refresh.run();
 		});
-		addPatches.addActionListener(e -> addPatches(parent, routes, state.run, model, list,
-			state.choices, state.groups, order));
+		duplicate.addActionListener(e ->
+		{
+			String name = promptName(parent, state.library, null, "Duplicate route", "");
+			if (name == null) { return; }
+			store.run();
+			NamedFarmRoutes.Route source = state.library.route(state.library.selected);
+			if (source == null) { source = routes.defaultSnapshot(state.run); }
+			state.library.add(name, source);
+			refresh.run();
+		});
+		rename.addActionListener(e ->
+		{
+			String name = promptName(parent, state.library, state.library.selected, "Rename route",
+				state.library.label(state.library.selected));
+			if (name == null) { return; }
+			store.run();
+			state.library.rename(name);
+			refresh.run();
+		});
+		delete.addActionListener(e ->
+		{
+			String message = "Delete " + state.library.label(state.library.selected) + " when you save?";
+			if (state.library.selected.equals(state.library.active()))
+			{
+				message += " " + state.library.label(state.library.fallback()) + " will take over.";
+			}
+			if (JOptionPane.showConfirmDialog(parent, message, "Delete route", JOptionPane.OK_CANCEL_OPTION)
+				!= JOptionPane.OK_OPTION) { return; }
+			state.library.deleteSelected();
+			refresh.run();
+		});
+		use.addActionListener(e ->
+		{
+			store.run();
+			state.library.useSelected();
+			refresh.run();
+		});
+		routeSelector.addActionListener(e ->
+		{
+			String selected = (String) routeSelector.getSelectedItem();
+			if (loading[0] || selected == null || selected.equals(state.library.selected)) { return; }
+			store.run();
+			state.library.selected = selected;
+			refresh.run();
+		});
+		addPatches.addActionListener(e ->
+		{
+			addPatches(parent, routes, state.run, model, list, state.choices, state.groups);
+			showPreview(preview, state, model);
+		});
 		removePatch.addActionListener(e ->
 		{
 			int selected = list.getSelectedIndex();
 			if (selected < 0) { return; }
 			model.remove(selected);
-			order.setSelectedItem("Custom");
 			if (!model.isEmpty()) { list.setSelectedIndex(Math.min(selected, model.size() - 1)); }
+			else { teleport.setModel(new DefaultComboBoxModel<>()); }
+			showPreview(preview, state, model);
 		});
 		runSelector.addActionListener(e ->
 		{
@@ -164,25 +219,11 @@ final class FarmRouteEditor
 			{
 				return;
 			}
-			storeDraft(drafts, state, model, order);
+			store.run();
 			FarmRunFilter selectedRun = (FarmRunFilter) runSelector.getSelectedItem();
-			RouteDraft draft = drafts.computeIfAbsent(selectedRun, value -> createDraft(routes, value));
 			state.run = selectedRun;
-			state.choices = draft.choices;
-			state.groups = draft.groups;
-			loading[0] = true;
-			model.clear();
-			draft.patches.forEach(model::addElement);
-			order.setSelectedItem(draft.custom ? "Custom" : "Default");
-			loading[0] = false;
-			if (!model.isEmpty())
-			{
-				list.setSelectedIndex(0);
-			}
-			else
-			{
-				teleport.setModel(new DefaultComboBoxModel<>());
-			}
+			state.library = drafts.computeIfAbsent(selectedRun, value -> routes.loadLibrary(profile, value));
+			refresh.run();
 		});
 		list.setDragEnabled(true);
 		list.setDropMode(DropMode.INSERT);
@@ -196,7 +237,7 @@ final class FarmRouteEditor
 			}
 			@Override public boolean canImport(TransferSupport support)
 			{
-				return support.isDrop() && support.isDataFlavorSupported(DataFlavor.stringFlavor);
+				return state.library.editable() && support.isDrop() && support.isDataFlavorSupported(DataFlavor.stringFlavor);
 			}
 			@Override public boolean importData(TransferSupport support)
 			{
@@ -210,7 +251,8 @@ final class FarmRouteEditor
 						{
 							int target = ((JList.DropLocation) support.getDropLocation()).getIndex();
 							list.setSelectedIndex(i);
-							move(model, list, target > i ? target - 1 : target, order);
+							move(model, list, target > i ? target - 1 : target);
+							showPreview(preview, state, model);
 							return true;
 						}
 					}
@@ -222,47 +264,40 @@ final class FarmRouteEditor
 		JPanel header = new JPanel(new GridLayout(0, 1, 0, 6));
 		header.add(new JLabel("Farm run:"));
 		header.add(runSelector);
-		header.add(new JLabel("Route order:"));
-		header.add(order);
-		header.add(new JLabel("Drag stops or use Move up / Move down."));
+		header.add(new JLabel("Saved route:"));
+		header.add(routeSelector);
+		JPanel actions = new JPanel(new GridLayout(1, 4, 5, 0));
+		for (JButton button : List.of(newRoute, duplicate, rename, delete)) { actions.add(button); }
+		header.add(actions);
+		header.add(use);
 		JPanel controls = new JPanel(new GridLayout(0, 1, 0, 6));
 		JPanel arrows = new JPanel(new GridLayout(1, 2, 6, 0));
 		arrows.add(up); arrows.add(down); controls.add(arrows);
-		controls.add(newRoute);
-		controls.add(resetRoute);
 		JPanel membership = new JPanel(new GridLayout(1, 2, 6, 0));
 		membership.add(addPatches); membership.add(removePatch); controls.add(membership);
 		controls.add(new JLabel("Teleport for selected patch:"));
 		controls.add(teleport);
-		controls.add(new JLabel("Check remaining charges and daily teleport limits."));
+		controls.add(preview);
 		JPanel editor = new JPanel(new BorderLayout(0, 8));
 		editor.add(header, BorderLayout.NORTH);
 		JScrollPane scroll = new JScrollPane(list);
 		FarmingPatchPanel.styleNarrowScrollBar(scroll);
 		Rectangle screen = parent.getGraphicsConfiguration().getBounds();
 		int width = Math.max(260, Math.min(420, screen.width - 120));
-		int height = Math.max(170, Math.min(320, screen.height - 320));
+		int height = Math.max(130, Math.min(290, screen.height - 370));
 		scroll.setPreferredSize(new Dimension(width, height));
 		editor.add(scroll, BorderLayout.CENTER);
 		editor.add(controls, BorderLayout.SOUTH);
-		list.setSelectedIndex(0);
+		refresh.run();
 		int result = JOptionPane.showOptionDialog(parent, editor, "Farm Run — Route & Teleports",
 			JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE, null,
-			new String[]{"Save route", "Cancel"}, "Save route");
+			new String[]{"Save changes", "Cancel"}, "Save changes");
 		if (result == 0)
 		{
-			storeDraft(drafts, state, model, order);
-			boolean saved = true;
-			for (Map.Entry<FarmRunFilter, RouteDraft> entry : drafts.entrySet())
+			store.run();
+			if (!routes.saveLibraries(profile, drafts, stillCurrent))
 			{
-				if (!stillCurrent.getAsBoolean()) { saved = false; break; }
-				RouteDraft draft = entry.getValue();
-				saved &= routes.save(profile, entry.getKey(), draft.expandedPatches(),
-					draft.expandedChoices(), draft.custom);
-			}
-			if (!saved)
-			{
-				JOptionPane.showMessageDialog(parent, "Character changed. Reopen the editor to save this character's route.");
+				JOptionPane.showMessageDialog(parent, "The character or saved routes changed. Reopen the editor and try again.");
 			}
 		}
 	}
@@ -290,20 +325,22 @@ final class FarmRouteEditor
 		return filters;
 	}
 
-	private static RouteDraft createDraft(FarmRouteManager routes, FarmRunFilter run)
+	private static RouteDraft createDraft(FarmRouteManager routes, String profile, RouteEditorState state)
 	{
-		return createDraft(routes, run, routes.activePatches(run), routes.isCustom(run));
-	}
-
-	private static RouteDraft createDraft(FarmRouteManager routes, FarmRunFilter run,
-		List<FarmRunPatch> patches, boolean custom)
-	{
+		NamedFarmRoutes.Route route = state.library.route(state.library.selected);
+		boolean isLegacy = NamedFarmRoutes.LEGACY.equals(state.library.selected);
+		List<FarmRunPatch> patches = isLegacy ? routes.visibleLegacyPatches(profile, state.run)
+			: route == null ? routes.defaultPatches(state.run) : routes.patchesFor(route);
 		Map<String, RouteTeleport> choices = new LinkedHashMap<>();
 		for (FarmRunPatch patch : patches)
 		{
-			choices.put(FarmRouteManager.key(patch), routes.teleport(run, patch));
+			RouteTeleport choice = isLegacy ? routes.legacyTeleport(profile, state.run, patch)
+				: route == null ? RouteTeleport.NONE : FarmRouteManager.routeTeleport(route, patch);
+			choices.put(FarmRouteManager.key(patch), choice);
 		}
-		return groupedDraft(patches, choices, custom);
+		state.originalChoices = choices;
+		state.originalPatches = patches;
+		return groupedDraft(patches, choices, route != null);
 	}
 
 	static RouteDraft groupedDraft(List<FarmRunPatch> patches,
@@ -344,21 +381,92 @@ final class FarmRouteEditor
 		return new RouteDraft(displayed, displayedChoices, groups, custom);
 	}
 
-	private static void storeDraft(Map<FarmRunFilter, RouteDraft> drafts, RouteEditorState state,
-		DefaultListModel<FarmRunPatch> model, JComboBox<String> order)
+	private static RouteDraft currentDraft(RouteEditorState state, DefaultListModel<FarmRunPatch> model)
 	{
 		List<FarmRunPatch> patches = new ArrayList<>();
 		for (int i = 0; i < model.size(); i++)
 		{
 			patches.add(model.get(i));
 		}
-		drafts.put(state.run, new RouteDraft(patches, state.choices, state.groups,
-			"Custom".equals(order.getSelectedItem())));
+		return new RouteDraft(patches, state.choices, state.groups, state.library.editable());
+	}
+
+	private static void storeDraft(FarmRouteManager routes, RouteEditorState state, DefaultListModel<FarmRunPatch> model)
+	{
+		if (!state.library.editable()) { return; }
+		RouteDraft current = currentDraft(state, model);
+		List<String> keys = current.expandedPatches().stream().map(FarmRouteManager::key)
+			.collect(java.util.stream.Collectors.toList());
+		List<String> originalKeys = state.initial.expandedPatches().stream().map(FarmRouteManager::key)
+			.collect(java.util.stream.Collectors.toList());
+		Map<String, RouteTeleport> changes = new LinkedHashMap<>();
+		for (FarmRunPatch patch : current.patches)
+		{
+			String key = FarmRouteManager.key(patch);
+			RouteTeleport choice = current.choices.getOrDefault(key, RouteTeleport.NONE);
+			if (state.initial.choices.get(key) == choice && !state.editedTeleports.contains(key)) { continue; }
+			for (FarmRunPatch member : current.groups.getOrDefault(key, List.of(patch)))
+			{
+				changes.put(FarmRouteManager.key(member), choice);
+			}
+		}
+		if (keys.equals(originalKeys) && changes.isEmpty()) { return; }
+		NamedFarmRoutes.Route route = state.library.route(state.library.selected);
+		if (keys.equals(originalKeys))
+		{
+			Map<String, String> teleports = new LinkedHashMap<>(route.teleports);
+			changes.forEach((key, value) -> teleports.put(key, value.name()));
+			state.library.update(new NamedFarmRoutes.Route(route.id, route.name, route.stops, teleports));
+			return;
+		}
+		Set<String> available = routes.availablePatches().stream().map(FarmRouteManager::key)
+			.collect(java.util.stream.Collectors.toSet());
+		state.library.update(route.edit(keys, changes, available));
+	}
+
+	private static String promptName(Component parent, RouteLibraryDraft library, String except, String title, String value)
+	{
+		Object result = JOptionPane.showInputDialog(parent, "Route name (up to 40 characters)", title,
+			JOptionPane.PLAIN_MESSAGE, null, null, value);
+		if (result == null) { return null; }
+		String name = result.toString().strip();
+		if (library.nameAvailable(name, except)) { return name; }
+		JOptionPane.showMessageDialog(parent, "Choose a unique route name of 1 to 40 characters.");
+		return null;
+	}
+
+	private static void showPreview(JLabel preview, RouteEditorState state, DefaultListModel<FarmRunPatch> model)
+	{
+		RouteDraft draft = currentDraft(state, model);
+		Map<String, RouteTeleport> choices = draft.expandedChoices();
+		for (FarmRunPatch patch : draft.patches)
+		{
+			String key = FarmRouteManager.key(patch);
+			if (draft.choices.get(key) != state.initial.choices.get(key) || state.editedTeleports.contains(key)) { continue; }
+			for (FarmRunPatch member : draft.groups.getOrDefault(key, List.of(patch)))
+			{
+				String memberKey = FarmRouteManager.key(member);
+				choices.put(memberKey, state.originalChoices.getOrDefault(memberKey, RouteTeleport.NONE));
+			}
+		}
+		List<FarmRunPatch> previewPatches = draft.patches.equals(state.initial.patches)
+			? state.originalPatches : draft.expandedPatches();
+		Map<RouteTeleport, Integer> requirements = FarmRouteManager.requirements(previewPatches, choices);
+		String names = requirements.entrySet().stream().map(e -> e.getValue() + " × " + e.getKey())
+			.collect(java.util.stream.Collectors.joining(", "));
+		preview.setText(names.isEmpty() ? "Teleports needed: None" : "Teleports needed: "
+			+ (names.length() > 42 ? names.substring(0, 39) + "…" : names));
+		preview.setToolTipText(names.isEmpty() ? null : names);
 	}
 
 	private static final class RouteEditorState
 	{
 		private FarmRunFilter run;
+		private RouteLibraryDraft library;
+		private RouteDraft initial;
+		private Map<String, RouteTeleport> originalChoices;
+		private List<FarmRunPatch> originalPatches;
+		private final Set<String> editedTeleports = new java.util.HashSet<>();
 		private Map<String, RouteTeleport> choices;
 		private Map<String, List<FarmRunPatch>> groups;
 
@@ -427,23 +535,27 @@ final class FarmRouteEditor
 
 	private static void addPatches(Component parent, FarmRouteManager routes, FarmRunFilter run,
 		DefaultListModel<FarmRunPatch> model, JList<FarmRunPatch> route,
-		Map<String, RouteTeleport> choices, Map<String, List<FarmRunPatch>> groups,
-		JComboBox<String> order)
+		Map<String, RouteTeleport> choices, Map<String, List<FarmRunPatch>> groups)
 	{
 		List<FarmRunPatch> available = routes.availablePatches();
 		available.removeIf(p -> !run.includes(p.getFarmRunType()));
+		Set<String> existing = new java.util.HashSet<>();
+		for (int i = 0; i < model.size(); i++)
+		{
+			FarmRunPatch patch = model.get(i);
+			for (FarmRunPatch member : groups.getOrDefault(FarmRouteManager.key(patch), List.of(patch)))
+			{
+				existing.add(FarmRouteManager.key(member));
+			}
+		}
+		available.removeIf(p -> existing.contains(FarmRouteManager.key(p)));
 		Map<String, RouteTeleport> availableChoices = new LinkedHashMap<>();
 		for (FarmRunPatch patch : available)
 		{
-			availableChoices.put(FarmRouteManager.key(patch), routes.teleport(run, patch));
+			availableChoices.put(FarmRouteManager.key(patch), RouteTeleport.NONE);
 		}
 		RouteDraft availableDraft = groupedDraft(available, availableChoices, true);
 		available = availableDraft.patches;
-		for (int i = 0; i < model.size(); i++)
-		{
-			String existing = FarmRouteManager.key(model.get(i));
-			available.removeIf(p -> FarmRouteManager.key(p).equals(existing));
-		}
 		if (available.isEmpty())
 		{
 			JOptionPane.showMessageDialog(parent, "Every enabled patch is already in this route.");
@@ -482,19 +594,16 @@ final class FarmRouteEditor
 		}
 		if (!candidates.isSelectionEmpty())
 		{
-			order.setSelectedItem("Custom");
 			route.setSelectedIndex(model.size() - 1);
 		}
 	}
 
-	private static void move(DefaultListModel<FarmRunPatch> model, JList<FarmRunPatch> list,
-		int target, JComboBox<String> order)
+	private static void move(DefaultListModel<FarmRunPatch> model, JList<FarmRunPatch> list, int target)
 	{
 		int source = list.getSelectedIndex();
 		if (source < 0 || target < 0 || target >= model.size() || source == target) { return; }
 		FarmRunPatch p = model.remove(source);
 		model.add(target, p);
 		list.setSelectedIndex(target);
-		order.setSelectedItem("Custom");
 	}
 }

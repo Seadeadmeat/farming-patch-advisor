@@ -9,7 +9,7 @@ public class FarmingPatchAdvisorPluginTest
 	{
 		if (Boolean.getBoolean("fpa.benchmark") && java.util.Arrays.asList(args).contains("--developer-mode"))
 		{
-			BenchmarkProbe.install(new DevBenchmarkRecorder(System.getProperty("fpa.version", "1.15.2")));
+			BenchmarkProbe.install(new DevBenchmarkRecorder(System.getProperty("fpa.version", "1.16")));
 		}
 		ExternalPluginManager.loadBuiltin(FarmingPatchAdvisorPlugin.class);
 		RuneLite.main(args);

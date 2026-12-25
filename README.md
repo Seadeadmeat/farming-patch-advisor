@@ -1,6 +1,6 @@
 # Farming Patch Advisor
 
-Current version: **V1.15.2**. See [version history](CHANGELOG.md).
+Current version: **V1.16**. See [version history](CHANGELOG.md).
 
 ### Compost runs
 
@@ -19,22 +19,23 @@ farming varbits whenever the location is visited.
 
 ### Custom routes and teleports
 
-Choose your run in **Farm Run**, then open **Route & Teleports**. The pop-out's
-**Farm run** dropdown can switch among every currently enabled crop run without
-closing the editor. Select a patch
-and choose its teleport. Drag stops or use **Move up / Move down**, then **Save route**.
-Locations containing both allotment and flower patches appear as one stop using
-only the location name and one shared teleport choice.
-Use **New custom route**, **Add patches**, and **Remove selected** to build a
-route from the enabled patches in that run. Each patch only offers teleports that
-reasonably serve its area; `None / no item needed` is always available.
-Use **Reset selected run** to restore that run's default stops and clear its
-teleport choices; the reset is applied only after **Save route**.
-Choose **Default** to reset the order, or **Cancel** to discard edits.
-Changes made to multiple runs are kept as drafts until **Save route** is selected.
-Orders and teleport choices are saved separately for each character and run selection.
-Only enabled patches and locations appear. Custom order controls panel and ground-label
-patch numbers, including combined runs.
+Choose your run in **Farm Run**, then open **Route & Teleports**. The editor has a
+**Farm run** selector and a **Saved route** selector. **Default** is the built-in
+route. **Current saved route** preserves your setup from V1.15.2 when one exists.
+Both can be duplicated into an editable named route. **New** starts with an empty
+route, and **Duplicate** copies the selected route's stops and teleport choices.
+
+For named routes, use **Add patches**, **Remove selected**, drag stops, or use
+**Move up / Move down**. Each location offers only viable teleports, including
+`None / no item needed`. Allotment and flower patches at the same location can
+share one displayed stop. The teleport preview shows the supplies for the draft.
+
+Choose **Use for this run**, then **Save changes** to activate the selected route.
+Opening another route in the editor only previews it. Edits across runs are held
+until **Save changes**. **Cancel** discards them. Named routes are kept separately
+for each character and run. Disabled stops retain their positions and teleports.
+Deleting an active route returns to **Current saved route**, or **Default** if
+there is no previous route. V1.15.2 continues to read its original saved routes.
 
 Chosen supplies appear under **Teleports** in the main and bank checklists and are
 included in **Farm Run Filter**. Equipped teleport items count as carried. The Seed
