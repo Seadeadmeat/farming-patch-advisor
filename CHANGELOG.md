@@ -1,5 +1,11 @@
 # Version history
 
+## V1.16.1 — Checklist progress
+
+- Count harvest-ready herb patches toward the next planting on the active route.
+- Reduce the remaining compost requirement when a supported patch is confirmed
+  treated, before or after planting. Calculations follow the active route.
+
 ## V1.16 — Custom Route Manager
 
 - Save named routes by character and farm run. Create, duplicate, rename, delete,

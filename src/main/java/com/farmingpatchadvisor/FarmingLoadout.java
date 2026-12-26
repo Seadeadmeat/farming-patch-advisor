@@ -1,6 +1,8 @@
 package com.farmingpatchadvisor;
 
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -274,7 +276,12 @@ final class FarmingLoadout
 
 	private List<FarmRunPatch> activeRouteMeasured()
 	{
-		return snapshot().get(ROUTE, () -> List.copyOf(routes.activePatches()));
+		return routeFrom(snapshot());
+	}
+
+	private List<FarmRunPatch> routeFrom(FarmRunSnapshot current)
+	{
+		return current.get(ROUTE, () -> List.copyOf(routes.activePatches()));
 	}
 
 	private Map<RouteTeleport, Integer> teleportRequirements()
@@ -401,7 +408,7 @@ final class FarmingLoadout
 			{
 				continue;
 			}
-			int occupiedPatches = progress.occupiedPatches.getOrDefault(patchType, 0);
+			int occupiedPatches = progress.occupied(patchType);
 			Crop crop = bestChecklistCrop(patchType, progress, occupiedPatches);
 			if (crop == null)
 			{
@@ -442,21 +449,19 @@ final class FarmingLoadout
 		}
 		if (includeCompost)
 		{
+			int remaining = remainingCompostQuantity(patchCounts, progress, includedPatches);
 			int bucketCount = count(ItemID.BOTTOMLESS_COMPOST_BUCKET_FILLED);
 			if (bucketCount > 0)
 			{
-				if (inventoryCount(ItemID.BOTTOMLESS_COMPOST_BUCKET_FILLED) == 0)
+				if (remaining > 0 && inventoryCount(ItemID.BOTTOMLESS_COMPOST_BUCKET_FILLED) == 0)
 				{
 					items.add(new ChecklistItem("Bottomless compost bucket", 0, 1, false));
 				}
 			}
 			else
 			{
-				int totalPatches = patchCounts.entrySet().stream()
-					.filter(entry -> includes(includedPatches, entry.getKey()))
-					.mapToInt(Map.Entry::getValue).sum();
 				items.add(new ChecklistItem("Ultracompost", inventoryCount(ItemID.BUCKET_ULTRACOMPOST),
-					totalPatches, false));
+					remaining, false));
 			}
 		}
 		return items;
@@ -729,7 +734,7 @@ final class FarmingLoadout
 			{
 				continue;
 			}
-			int occupiedPatches = progress.occupiedPatches.getOrDefault(patchType, 0);
+			int occupiedPatches = progress.occupied(patchType);
 			Crop crop = bestChecklistCrop(patchType, progress, occupiedPatches);
 			if (crop == null)
 			{
@@ -792,23 +797,52 @@ final class FarmingLoadout
 
 	private RunProgress runProgress()
 	{
-		return snapshot().get(PROGRESS, () -> buildRunProgress());
+		FarmRunSnapshot current = snapshot();
+		return current.get(PROGRESS, () ->
+		{
+			PatchTimerManager manager = timerManagerProvider.get();
+			RunProgress progress = buildRunProgress(routeFrom(current), manager.getTimers(),
+				manager.compostedBeforePlanting(), Instant.now());
+			current.expireAt(progress.nextHerbReadyAt);
+			return progress;
+		});
 	}
 
-	private RunProgress buildRunProgress()
+	static RunProgress buildRunProgress(List<FarmRunPatch> route, Collection<PatchTimer> timers,
+		List<PatchTimerManager.ConfirmedCompost> preComposted, Instant now)
 	{
 		RunProgress progress = new RunProgress();
-		for (PatchTimer timer : timerManagerProvider.get().getTimers())
+		Map<String, Integer> capacity = new HashMap<>();
+		Map<String, Integer> occupiedByLocation = new HashMap<>();
+		for (FarmRunPatch patch : route)
 		{
-			if (timer.isDead() || !runFilterState.includes(timer.getPatchType()))
+			capacity.merge(progressKey(patch.getPatchType(), patch.getLocation()), patch.getPatchCount(), Integer::sum);
+		}
+		for (PatchTimer timer : timers)
+		{
+			PatchType type = timer.getPatchType();
+			String key = progressKey(type, PatchLocationCatalog.name(timer.getPatchLocation()));
+			int slots = capacity.getOrDefault(key, 0);
+			boolean harvestableHerb = type == PatchType.HERB && !timer.isDiseased() && !timer.isPicked();
+			if (slots == 0 || timer.isDead() || (harvestableHerb && !timer.getReadyAt().isAfter(now))
+				|| occupiedByLocation.getOrDefault(key, 0) >= slots)
 			{
 				continue;
 			}
-			progress.occupiedPatches.merge(timer.getPatchType(), 1, Integer::sum);
-			Crop activeCrop = progress.activeCrops.get(timer.getPatchType());
+			if (harvestableHerb)
+			{
+				progress.nextHerbReadyAt = Math.min(progress.nextHerbReadyAt, timer.getReadyAt().toEpochMilli());
+			}
+			occupiedByLocation.merge(key, 1, Integer::sum);
+			progress.occupiedPatches.merge(type, 1, Integer::sum);
+			if (type.usesCompost() && timer.isCompostApplied())
+			{
+				progress.compostedPatches.merge(type, 1, Integer::sum);
+			}
+			Crop activeCrop = progress.activeCrops.get(type);
 			if (activeCrop == null || timer.getCrop().getLevel() > activeCrop.getLevel())
 			{
-				progress.activeCrops.put(timer.getPatchType(), timer.getCrop());
+				progress.activeCrops.put(type, timer.getCrop());
 			}
 			if (timer.isPlantedTimer())
 			{
@@ -816,7 +850,26 @@ final class FarmingLoadout
 					timer.getCrop().getQuantity(), Integer::sum);
 			}
 		}
+		for (PatchTimerManager.ConfirmedCompost patch : preComposted)
+		{
+			String key = progressKey(patch.type, patch.location);
+			int slots = capacity.getOrDefault(key, 0);
+			if (patch.type.usesCompost() && occupiedByLocation.getOrDefault(key, 0) < slots)
+			{
+				occupiedByLocation.merge(key, 1, Integer::sum);
+				progress.compostedPatches.merge(patch.type, 1, Integer::sum);
+			}
+		}
 		return progress;
+	}
+
+	private static String progressKey(PatchType type, String location) { return type.name() + ":" + location; }
+
+	static int remainingCompostQuantity(Map<PatchType, Integer> total, RunProgress progress,
+		Set<ChecklistPatch> includedPatches)
+	{
+		return total.entrySet().stream().filter(e -> e.getKey().usesCompost() && includes(includedPatches, e.getKey()))
+			.mapToInt(e -> Math.max(0, e.getValue() - progress.compostedPatches.getOrDefault(e.getKey(), 0))).sum();
 	}
 
 	private Crop bestAvailable(PatchType patchType)
@@ -1118,18 +1171,16 @@ final class FarmingLoadout
 
 	private Map<PatchType, Integer> buildPatchCounts()
 	{
-		return snapshot().get(PATCH_COUNTS, () -> Map.copyOf(calculatePatchCounts()));
+		FarmRunSnapshot current = snapshot();
+		return current.get(PATCH_COUNTS, () -> Map.copyOf(calculatePatchCounts(routeFrom(current))));
 	}
 
-	private Map<PatchType, Integer> calculatePatchCounts()
+	private static Map<PatchType, Integer> calculatePatchCounts(List<FarmRunPatch> route)
 	{
 		Map<PatchType, Integer> counts = new EnumMap<>(PatchType.class);
-		for (FarmRunPatch patch : FarmRunCatalog.patches(config))
+		for (FarmRunPatch patch : route)
 		{
-			if (runFilterState.includes(patch.getPatchType()))
-			{
-				counts.merge(patch.getPatchType(), patch.getPatchCount(), Integer::sum);
-			}
+			counts.merge(patch.getPatchType(), patch.getPatchCount(), Integer::sum);
 		}
 		return counts;
 	}
@@ -1181,11 +1232,16 @@ final class FarmingLoadout
 		}
 	}
 
-	private static final class RunProgress
+	static final class RunProgress
 	{
 		private final Map<PatchType, Integer> occupiedPatches = new EnumMap<>(PatchType.class);
+		private final Map<PatchType, Integer> compostedPatches = new EnumMap<>(PatchType.class);
 		private final Map<Integer, Integer> consumedSeedsByItemId = new HashMap<>();
 		private final Map<PatchType, Crop> activeCrops = new EnumMap<>(PatchType.class);
+		private long nextHerbReadyAt = Long.MAX_VALUE;
+
+		int occupied(PatchType type) { return occupiedPatches.getOrDefault(type, 0); }
+		long nextHerbReadyAt() { return nextHerbReadyAt; }
 	}
 
 	private static final class SeedRunBaseline

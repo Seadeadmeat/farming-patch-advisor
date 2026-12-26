@@ -1,6 +1,6 @@
 # Farming Patch Advisor
 
-Current version: **V1.16**. See [version history](CHANGELOG.md).
+Current version: **V1.16.1**. See [version history](CHANGELOG.md).
 
 ### Compost runs
 

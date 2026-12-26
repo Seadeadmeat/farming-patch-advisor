@@ -25,6 +25,7 @@ final class FarmRunSnapshot
 	private final FarmRunFilter filter;
 	private final int level;
 	private final Map<Section, Object> values = new java.util.EnumMap<>(Section.class);
+	private long expiresAt = Long.MAX_VALUE;
 
 	FarmRunSnapshot(long configuration, long timers, long compost, long routes,
 		FarmingContract contract, FarmRunFilter filter, int level)
@@ -43,8 +44,11 @@ final class FarmRunSnapshot
 	{
 		return this.configuration == configuration && this.timers == timers
 			&& this.compost == compost && this.routes == routes && this.contract == contract
-			&& this.filter == filter && this.level == level;
+			&& this.filter == filter && this.level == level
+			&& (expiresAt == Long.MAX_VALUE || System.currentTimeMillis() < expiresAt);
 	}
+
+	void expireAt(long timeMillis) { expiresAt = Math.min(expiresAt, timeMillis); }
 
 	@SuppressWarnings("unchecked")
 	<T> T get(Section section, Supplier<T> factory)

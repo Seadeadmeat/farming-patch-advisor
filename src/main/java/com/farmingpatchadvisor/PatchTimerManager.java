@@ -170,11 +170,24 @@ final class PatchTimerManager
 
 	synchronized void clearTransientActions()
 	{
+		if (!pendingCare.isEmpty()) { revision++; }
 		pendingCare.clear();
 		pendingCareActions.clear();
 		pendingHarvests.clear();
 		pendingPlantings.clear();
 		inspection = null;
+	}
+
+	/** Compost confirmed by the game before a crop timer exists. */
+	synchronized List<ConfirmedCompost> compostedBeforePlanting()
+	{
+		if (!hasCurrentProfile()) { return List.of(); }
+		List<ConfirmedCompost> composted = new ArrayList<>();
+		for (CareState care : pendingCare.values())
+		{
+			if (care.compostApplied) { composted.add(care.patch); }
+		}
+		return composted;
 	}
 
 	private boolean hasCurrentProfile()
@@ -748,7 +761,7 @@ final class PatchTimerManager
 		PendingCareAction action = pendingCareActions.get(key);
 		if (action == null || !actionIsFresh(action.startedAtMillis, System.currentTimeMillis(), ACTION_TIMEOUT_MILLIS))
 		{
-			action = new PendingCareAction();
+			action = new PendingCareAction(new ConfirmedCompost(patchType, PatchLocationCatalog.name(anchor)));
 			pendingCareActions.put(key, action);
 		}
 		action.compostApplied |= compost;
@@ -795,7 +808,8 @@ final class PatchTimerManager
 		}
 		else
 		{
-			CareState care = pendingCare.computeIfAbsent(key, ignored -> new CareState());
+			CareState care = pendingCare.computeIfAbsent(key, ignored -> new CareState(action.patch));
+			if (compost && !care.compostApplied) { revision++; }
 			care.compostApplied |= compost;
 			care.watered |= !compost;
 		}
@@ -1276,15 +1290,33 @@ final class PatchTimerManager
 
 	private static final class CareState
 	{
+		private final ConfirmedCompost patch;
 		private boolean compostApplied;
 		private boolean watered;
+
+		private CareState(ConfirmedCompost patch) { this.patch = patch; }
 	}
 
 	private static final class PendingCareAction
 	{
+		private final ConfirmedCompost patch;
 		private boolean compostApplied;
 		private boolean watered;
 		private long startedAtMillis;
+
+		private PendingCareAction(ConfirmedCompost patch) { this.patch = patch; }
+	}
+
+	static final class ConfirmedCompost
+	{
+		final PatchType type;
+		final String location;
+
+		ConfirmedCompost(PatchType type, String location)
+		{
+			this.type = type;
+			this.location = location;
+		}
 	}
 
 	private static final class Inspection
