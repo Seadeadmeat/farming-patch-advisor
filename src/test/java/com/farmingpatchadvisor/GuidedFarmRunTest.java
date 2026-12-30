@@ -22,14 +22,18 @@ public class GuidedFarmRunTest
 
 	@Test public void everyPatchInAGuidedRunHasATileInsideItsOwnLocation()
 	{
-		List<FarmRunPatch> patches = new ArrayList<>(herbRoute());
-		patches.addAll(fruitRoute());
+		List<FarmRunPatch> patches = FarmRunCatalog.patches();
 		assertEquals(GuidedPatch.values().length, patches.size());
 		for (FarmRunPatch patch : patches)
 		{
 			GuidedPatch guided = GuidedPatch.find(patch);
 			assertNotNull(patch.getLocation(), guided);
 			assertEquals(patch.getLocation(), PatchLocationCatalog.name(guided.getTile()));
+		}
+		for (CompostBinLocation bin : CompostBinLocation.values())
+		{
+			assertEquals(bin, CompostBinLocation.at(bin.getTile()));
+			assertNotNull(GuidedPatch.find(bin.getDisplayName(), PatchType.ALLOTMENT));
 		}
 	}
 
@@ -57,33 +61,24 @@ public class GuidedFarmRunTest
 	@Test public void stopsKeepRouteOrder()
 	{
 		List<FarmRunPatch> route = List.of(herb("Weiss"), herb("Catherby"), herb("Falador"));
-		GuidedRunPlan plan = GuidedRunPlan.create(route, progress(9, false), List.of(), NOW);
-		assertEquals(List.of(route.get(1), route.get(2)), plan.stops);
+		GuidedRunPlan plan = plan(route, progress(9, false), List.of());
+		assertEquals(List.of(route.get(1), route.get(2)), patches(plan));
 	}
 
 	@Test public void growingPatchesAreSkippedButPatchesNeedingCareAreNot()
 	{
 		Instant later = NOW.plusSeconds(600);
 		FarmRunPatch falador = herb("Falador");
-		assertTrue(GuidedRunPlan.isGrowing(List.of(timer(later, false, false, false)), falador, NOW));
-		assertFalse("ready", GuidedRunPlan.isGrowing(List.of(timer(NOW, false, false, false)), falador, NOW));
-		assertFalse("dead", GuidedRunPlan.isGrowing(List.of(timer(later, true, false, false)), falador, NOW));
-		assertFalse("diseased", GuidedRunPlan.isGrowing(List.of(timer(later, false, true, false)), falador, NOW));
-		assertFalse("part picked", GuidedRunPlan.isGrowing(List.of(timer(later, false, false, true)), falador, NOW));
-		assertFalse("no timer", GuidedRunPlan.isGrowing(List.of(), falador, NOW));
-		assertFalse("other patch", GuidedRunPlan.isGrowing(List.of(timer(later, false, false, false)), herb("Catherby"), NOW));
+		assertTrue(isDone(List.of(timer(later, false, false, false)), falador));
+		assertFalse("ready", isDone(List.of(timer(NOW, false, false, false)), falador));
+		assertFalse("dead", isDone(List.of(timer(later, true, false, false)), falador));
+		assertFalse("diseased", isDone(List.of(timer(later, false, true, false)), falador));
+		assertFalse("part picked", isDone(List.of(timer(later, false, false, true)), falador));
+		assertFalse("no timer", isDone(List.of(), falador));
+		assertFalse("other patch", isDone(List.of(timer(later, false, false, false)), herb("Catherby")));
 		GuidedRunPlan plan = plan(progress(9, false), List.of(timer(later, false, false, false)));
 		assertFalse(locations(plan.stops).contains("Falador"));
-		assertEquals("Skipping 6 locked, 1 growing", plan.skippedSummary());
-	}
-
-	@Test public void otherPatchTypesInACustomRouteAreReported()
-	{
-		FarmRunPatch tree = new FarmRunPatch("Catherby", "", PatchType.FLOWER);
-		GuidedRunPlan plan = GuidedRunPlan.create(List.of(tree, herb("Catherby")), progress(9, false), List.of(), NOW);
-		assertEquals(1, plan.stops.size());
-		assertEquals(List.of(tree), plan.unsupported);
-		assertEquals("Skipping 1 not guided", plan.skippedSummary());
+		assertEquals("Skipping 6 locked, 1 not ready", plan.skippedSummary());
 	}
 
 	@Test public void pathMessageUsesShortestPathTargetFormats()
@@ -106,16 +101,6 @@ public class GuidedFarmRunTest
 		assertEquals("carried only", List.of(), pickups(bank, carried, 3, 5));
 		assertEquals("any variant", List.of(Map.of(2, 1, 3, 1)), pickups(bank, carried, 1, 2, 3, 7));
 		assertEquals("a carried variant is enough", List.of(), pickups(bank, carried, 1, 3, 5));
-	}
-
-	@Test public void everySupportedRunIsFullyGuided()
-	{
-		for (FarmRunFilter run : FarmRunFilter.values())
-		{
-			boolean guided = !run.isCompostOnly() && FarmRunCatalog.patches().stream()
-				.filter(patch -> run.includes(patch.getFarmRunType())).allMatch(patch -> GuidedPatch.find(patch) != null);
-			assertEquals(run.toString(), guided, GuidedFarmRun.supports(run));
-		}
 	}
 
 	@Test public void fruitTreeRunVisitsOnlyWhatTheCharacterCanReachAndPlant()
@@ -151,6 +136,127 @@ public class GuidedFarmRunTest
 		assertEquals("not owned", List.of(), payment(Map.of(), Map.of(), 80, 2));
 	}
 
+	@Test public void aGroupedPatchIsDoneOnlyWhenEveryPatchInItIs()
+	{
+		FarmRunPatch allotments = new FarmRunPatch("Falador", "Allotments", PatchType.ALLOTMENT, 2);
+		PatchTimer first = timer(3050, 3307, PatchType.ALLOTMENT, NOW.plusSeconds(60), -1, false);
+		PatchTimer second = timer(3055, 3303, PatchType.ALLOTMENT, NOW.plusSeconds(60), -1, false);
+		assertFalse(isDone(List.of(first), allotments));
+		assertEquals(1, crops(List.of(first)).plantings(allotments, NOW));
+		assertTrue(isDone(List.of(first, second), allotments));
+		assertEquals("Falador allotments", GuidedStop.of(allotments).fullName());
+	}
+
+	@Test public void bushesAreDoneOncePickedDuringTheRunAndNeedNoSeeds()
+	{
+		FarmRunPatch bush = new FarmRunPatch("Rimmington", "", PatchType.BUSH);
+		PatchTimer grown = timer(2940, 3221, PatchType.BUSH, NOW, 1, false);
+		PatchTimer picked = timer(2940, 3221, PatchType.BUSH, NOW, 1, true);
+		assertFalse(isDone(List.of(grown), bush));
+		assertTrue(isDone(List.of(picked), bush));
+		assertFalse("picked before the run", new GuidedRunPlan.Crops(List.of(picked), Set.of(picked.key())).isDone(bush, NOW));
+		assertEquals(List.of(), plan(List.of(bush), progress(99, false), List.of(grown)).plantings(crops(List.of(grown)), NOW));
+		assertEquals(1, plan(List.of(bush), progress(99, false), List.of()).plantings(crops(List.of()), NOW).size());
+		// Herbs are replanted, so picking them is not enough.
+		assertFalse(isDone(List.of(timer(NOW, false, false, true)), herb("Falador")));
+	}
+
+	@Test public void spiritTreesStopAtThePlantingLimitForTheLevel()
+	{
+		List<FarmRunPatch> trees = FarmRunCatalog.patches().stream()
+			.filter(p -> p.getPatchType() == PatchType.SPIRIT_TREE).collect(Collectors.toList());
+		Quest trials = Quest.THE_FREMENNIK_TRIALS;
+		assertEquals(5, trees.size());
+		assertEquals(1, plan(trees, progress(83, false, trials), List.of()).stops.size());
+		assertEquals(2, plan(trees, progress(88, false, trials), List.of()).stops.size());
+		assertEquals(4, plan(trees, progress(98, false, trials), List.of()).stops.size());
+		assertEquals(5, plan(trees, progress(99, false, trials), List.of()).stops.size());
+		PatchTimer unchecked = timer(3059, 3257, PatchType.SPIRIT_TREE, NOW, -1, false);
+		assertEquals("grown but unchecked", Set.of("Port Sarim"),
+			locations(plan(trees, progress(83, false, trials), List.of(unchecked)).stops));
+		PatchTimer checked = timer(3059, 3257, PatchType.SPIRIT_TREE, NOW, 1, false);
+		GuidedRunPlan full = plan(trees, progress(83, false, trials), List.of(checked));
+		assertTrue(full.stops.isEmpty());
+		assertTrue(full.skippedDetails().contains("Port Sarim spirit tree: already grown"));
+		assertTrue(full.skippedDetails().contains("Brimhaven spirit tree: needs 88 Farming to plant another"));
+	}
+
+	@Test public void builtInRoutesGatherEachLocationButCustomRoutesKeepTheirOrder()
+	{
+		List<FarmRunPatch> route = route(FarmRunFilter.ALL);
+		List<GuidedStop> stops = GuidedStop.route(route, CompostBinLocation.route(), false);
+		assertEquals(route.size() + 8, stops.size());
+		List<String> visits = new ArrayList<>();
+		for (GuidedStop stop : stops)
+		{
+			if (visits.isEmpty() || !visits.get(visits.size() - 1).equals(stop.location())) { visits.add(stop.location()); }
+		}
+		assertEquals("each location once", visits.size(), Set.copyOf(visits).size());
+		assertEquals("Falador compost bin", stops.get(4).fullName());
+		assertEquals(route, GuidedStop.route(route, List.of(), true).stream().map(s -> s.patch).collect(Collectors.toList()));
+	}
+
+	@Test public void everyRunHasStopsForACompletedAccount()
+	{
+		for (FarmRunFilter run : FarmRunFilter.values())
+		{
+			if (run.isCompostOnly()) { continue; }
+			assertEquals(run.toString(), route(run).size(), plan(route(run), progress(99, true, Quest.values()), List.of()).stops.size());
+		}
+	}
+
+	@Test public void unlocksCoverTheOtherRuns()
+	{
+		assertEquals(Set.of("Lumbridge", "Varrock", "Gnome Stronghold", "Falador", "Taverley"),
+			locations(plan(route(FarmRunFilter.TREE), progress(64, false), List.of()).stops));
+		assertEquals(Set.of("Al Kharid"),
+			locations(plan(List.of(new FarmRunPatch("Al Kharid", "", PatchType.CACTUS)), progress(55, false), List.of()).stops));
+		assertEquals(Set.of(), locations(plan(route(FarmRunFilter.HARDWOOD_TREE), progress(50, false), List.of()).stops));
+		assertEquals(Set.of("Anglers' Retreat"),
+			locations(plan(route(FarmRunFilter.HARDWOOD_TREE), progress(51, false), List.of()).stops));
+	}
+
+	@Test public void compostBinsAreVisitedUnlessLockedOrStillComposting()
+	{
+		CompostBinState working = bin(CompostBinPhase.PROCESSING, CompostProduct.SUPERCOMPOST, 15, NOW.plusSeconds(60));
+		CompostBinState finished = bin(CompostBinPhase.PROCESSING, CompostProduct.SUPERCOMPOST, 15, NOW);
+		assertTrue(GuidedRunPlan.isComposting(working, NOW));
+		assertFalse(GuidedRunPlan.isComposting(finished, NOW));
+		assertFalse(GuidedRunPlan.isComposting(null, NOW));
+		GuidedRunPlan plan = GuidedRunPlan.create(GuidedStop.route(List.of(), CompostBinLocation.route(), false),
+			progress(44, false), crops(List.of()), at -> at == CompostBinLocation.FALADOR ? working : null, NOW);
+		assertEquals(Set.of("Catherby", "Ardougne", "Kourend"), locations(plan.stops));
+		assertTrue(plan.skippedDetails().contains("Falador compost bin: still composting"));
+		assertTrue(plan.skippedDetails().contains("Farming Guild compost bin: needs 45 Farming"));
+	}
+
+	@Test public void eachBinVisitTakesOnlyWhatItUses()
+	{
+		assertSupplies(15, 0, 0, 0, bin(CompostBinPhase.EMPTY, CompostProduct.EMPTY, 0, null));
+		assertSupplies(5, 0, 0, 0, bin(CompostBinPhase.FILLING, CompostProduct.SUPERCOMPOST, 10, null));
+		assertSupplies(15, 25, 0, 15, bin(CompostBinPhase.READY, CompostProduct.SUPERCOMPOST, 15, NOW));
+		assertSupplies(15, 25, 1, 15, bin(CompostBinPhase.READY, CompostProduct.COMPOST, 15, NOW));
+		assertSupplies(15, 0, 0, 15, bin(CompostBinPhase.COLLECTING, CompostProduct.ULTRACOMPOST, 15, NOW));
+	}
+
+	private static void assertSupplies(int ingredients, int ash, int potions, int buckets, CompostBinState state)
+	{
+		CompostSupplyPlan plan = CompostSupplyPlan.forVisit(CompostBinLocation.FALADOR, state, CompostTarget.ULTRACOMPOST, NOW);
+		assertEquals(List.of(ingredients, ash, potions, buckets), List.of(plan.getIngredientQuantity(),
+			plan.getVolcanicAshQuantity(), plan.getCompostPotionDoses(), plan.getBucketQuantity()));
+	}
+
+	private static CompostBinState bin(CompostBinPhase phase, CompostProduct product, int amount, Instant readyAt)
+	{
+		return new CompostBinState(CompostBinLocation.FALADOR, product, phase, amount, -1, NOW.minusSeconds(60), readyAt);
+	}
+
+	private static PatchTimer timer(int x, int y, PatchType type, Instant ready, int stage, boolean picked)
+	{
+		return new PatchTimer(new WorldPoint(x, y, 0), type, CropCatalog.recommend(type, 99),
+			ready.minusSeconds(4800), ready, true, stage, stage, false, false, false, false, picked);
+	}
+
 	private static List<Map<Integer, Integer>> payment(Map<Integer, Integer> bank, Map<Integer, Integer> carried,
 		int needed, int notedId)
 	{
@@ -161,7 +267,7 @@ public class GuidedFarmRunTest
 
 	private static GuidedRunPlan fruitPlan(GuidedPatch.PlayerProgress progress)
 	{
-		return GuidedRunPlan.create(fruitRoute(), progress, List.of(), NOW);
+		return plan(fruitRoute(), progress, List.of());
 	}
 
 	private static List<FarmRunPatch> fruitRoute()
@@ -179,10 +285,10 @@ public class GuidedFarmRunTest
 				() -> clicks.add("path"), () -> clicks.add("skip"), () -> clicks.add("stop"));
 			JButton start = (JButton) panel.getComponent(0);
 			assertFalse(start.isEnabled());
-			panel.update(GuidedFarmRun.Status.IDLE, true, true);
+			panel.update(GuidedFarmRun.Status.IDLE, true);
 			assertTrue(start.isEnabled() && start.isVisible());
 			start.doClick();
-			panel.update(new GuidedFarmRun.Status(true, "Stop 1/4: Falador", "", List.of()), true, true);
+			panel.update(new GuidedFarmRun.Status(true, "Stop 1/4: Falador", "", List.of()), true);
 			assertFalse(start.isVisible());
 			assertTrue(panel.getComponent(4).isVisible());
 			for (java.awt.Component button : ((javax.swing.JPanel) panel.getComponent(4)).getComponents())
@@ -190,7 +296,7 @@ public class GuidedFarmRunTest
 				((JButton) button).doClick();
 			}
 			assertEquals(List.of("start", "path", "skip", "stop"), clicks);
-			panel.update(GuidedFarmRun.Status.IDLE, false, true);
+			panel.update(GuidedFarmRun.Status.IDLE, false);
 			assertTrue(start.isVisible());
 			assertFalse(start.isEnabled());
 		});
@@ -213,7 +319,28 @@ public class GuidedFarmRunTest
 
 	private static GuidedRunPlan plan(GuidedPatch.PlayerProgress progress, List<PatchTimer> timers)
 	{
-		return GuidedRunPlan.create(herbRoute(), progress, timers, NOW);
+		return plan(herbRoute(), progress, timers);
+	}
+
+	private static GuidedRunPlan plan(List<FarmRunPatch> route, GuidedPatch.PlayerProgress progress,
+		List<PatchTimer> timers)
+	{
+		return GuidedRunPlan.create(GuidedStop.route(route, List.of(), true), progress, crops(timers), bin -> null, NOW);
+	}
+
+	private static GuidedRunPlan.Crops crops(List<PatchTimer> timers) { return new GuidedRunPlan.Crops(timers, Set.of()); }
+
+	private static boolean isDone(List<PatchTimer> timers, FarmRunPatch patch) { return crops(timers).isDone(patch, NOW); }
+
+	private static List<FarmRunPatch> patches(GuidedRunPlan plan)
+	{
+		return plan.stops.stream().map(stop -> stop.patch).collect(Collectors.toList());
+	}
+
+	private static List<FarmRunPatch> route(FarmRunFilter run)
+	{
+		return FarmRunCatalog.patches().stream().filter(p -> run.includes(p.getFarmRunType()))
+			.collect(Collectors.toList());
 	}
 
 	private static List<FarmRunPatch> herbRoute()
@@ -222,9 +349,9 @@ public class GuidedFarmRunTest
 			.collect(Collectors.toList());
 	}
 
-	private static Set<String> locations(List<FarmRunPatch> patches)
+	private static Set<String> locations(List<GuidedStop> stops)
 	{
-		return patches.stream().map(FarmRunPatch::getLocation).collect(Collectors.toSet());
+		return stops.stream().map(GuidedStop::location).collect(Collectors.toSet());
 	}
 
 	private static FarmRunPatch herb(String location) { return new FarmRunPatch(location, "", PatchType.HERB); }
@@ -247,6 +374,7 @@ public class GuidedFarmRunTest
 				return eliteDiary && varbit == VarbitID.MORYTANIA_ELITE_REWARD;
 			}
 			@Override public int farmingLevel() { return level; }
+			@Override public int sailingLevel() { return level; }
 		};
 	}
 }

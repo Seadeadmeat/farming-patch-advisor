@@ -1,45 +1,68 @@
 # Farming Patch Advisor
 
-Current version: **V1.17**. See [version history](CHANGELOG.md).
+Current version: **V1.18**. See [version history](CHANGELOG.md).
 
 ### Guided farm runs
 
 Needs the [Shortest Path](https://runelite.net/plugin-hub/show/shortest-path) plugin
-from the Plugin Hub. Choose **Herb Run** or **Fruit Tree & Calquat Run**, open your
-bank once, then select **Start guided run**. Shortest Path draws the way to the first
-patch of your active route. When that patch is planted, the path moves to the next one.
+from the Plugin Hub. Choose any farm run, open your bank once, then select **Start guided
+run**. Shortest Path draws the way to the first stop of your active route. When that stop
+is done, the path moves to the next one.
+
+| Stop | Done when |
+| --- | --- |
+| Most patches | Every patch of that type there is planted and growing |
+| Bushes and cacti | Picked during the run, or replanted |
+| Spirit trees | Planted, or checked once grown |
+| Compost bins | Filled and closed |
+
 If supplies on your checklist are still in the bank, the first path goes through a bank
-and shows what to withdraw.
+and shows what to withdraw. It continues to the patch once you carry everything, or once
+you take some items and close the bank. Compost bin supplies are collected one bin at a
+time because each bin fills most of an inventory. Gardener payments can be withdrawn as
+notes.
 
-Only patches your character can use are visited:
+Built-in routes visit all the chosen patches at a location together. A custom route keeps
+your order.
 
-| Herb patch | Needs |
+Only places your character can use are visited:
+
+| Location | Needs |
 | --- | --- |
 | Morytania | Priest in Peril |
 | Troll Stronghold | My Arm's Big Adventure |
-| Harmony Island | Elite Morytania Diary, with the reward claimed |
+| Harmony Island allotment | The Great Brain Robbery |
+| Harmony Island herb patch | Elite Morytania Diary, with the reward claimed |
 | Weiss | Making Friends with My Arm |
-| Farming Guild | 65 Farming |
-| Civitas illa Fortis | Children of the Sun |
-
-| Fruit tree or calquat patch | Needs |
-| --- | --- |
+| Prifddinas | Song of the Elves |
 | Lletya | Mourning's End Part I |
-| Farming Guild | 85 Farming |
-| Kastori | Children of the Sun |
+| Etceteria | The Fremennik Trials |
+| Civitas illa Fortis, Aldarin, Auburnvale, Kastori | Children of the Sun |
+| Avium Savannah | The Ribbiting Tale of a Lily Pad Labour Dispute |
+| Fossil Island, Seaweed | Bone Voyage |
 | Great Conch | Troubled Tortugans |
-| Any calquat patch | 72 Farming |
+| Anglers' Retreat | 51 Sailing |
+| Farming Guild allotments, flower, bush, cactus, compost bin | 45 Farming |
+| Farming Guild herb, tree, anima, Hespori | 65 Farming |
+| Farming Guild fruit tree, celastrus, redwood, spirit tree | 85 Farming |
 
-Patches not listed need only the level to plant something there. Gardener payments can
-be withdrawn as notes.
+Locations not listed need no unlock. Every patch also needs the level to plant something
+there. Spirit trees stop at the number your level lets you plant: one at 83, two at 88,
+three at 93, four at 96 and no limit at 99.
 
 Locations turned off under **Patch locations** and patches that are still growing are
-skipped. Hover over the run status to see why each patch was left out. A patch with no
+skipped. Hover over the run status to see why each stop was left out. A patch with no
 timer is visited because it may be empty. If it turns out to be growing, inspect it or
 select **Skip**. **Show path** redraws the path if you cleared or replaced it.
 
 Shortest Path chooses the travel method from its own settings, so it may not use the
-teleport saved in your route. Other farm runs are not guided yet.
+teleport saved in your route. A few places need more from you:
+
+- **Seaweed:** Shortest Path cannot route underwater from land. The path leads to the
+  rowboat north of Fossil Island, then to the patches after you dive.
+- **Anglers' Retreat:** Shortest Path only knows the rowboat from Corsair Cove. Sail there
+  yourself if you have not built it.
+- **Entrana:** leave weapons and armour behind.
 
 ### Compost runs
 

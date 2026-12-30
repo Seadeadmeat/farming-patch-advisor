@@ -359,7 +359,7 @@ final class FarmingPatchPanel extends PluginPanel
 
 	private void updateGuidedRun()
 	{
-		guidedRunPanel.update(guidedRun.status(), GuidedFarmRun.supports(runFilterState.getSelected()),
+		guidedRunPanel.update(guidedRun.status(),
 			session.accepts(session.current(), configManager.getRSProfileKey()));
 	}
 

@@ -3,15 +3,20 @@ package com.farmingpatchadvisor;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import net.runelite.api.Client;
+import net.runelite.api.Player;
 import net.runelite.api.Quest;
 import net.runelite.api.QuestState;
 import net.runelite.api.Skill;
 import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.gameval.InterfaceID;
+import net.runelite.api.widgets.Widget;
 import net.runelite.client.eventbus.EventBus;
 import net.runelite.client.events.PluginMessage;
 import net.runelite.client.plugins.Plugin;
@@ -35,20 +40,28 @@ final class GuidedFarmRun
 	private final FarmRunFilterState filter;
 	private final FarmRouteManager routes;
 	private final PatchTimerManager timers;
+	private final CompostBinManager compostBins;
 	private final FarmingLoadout loadout;
 
-	private final List<FarmRunPatch> remaining = new ArrayList<>();
-	// Items to collect from the bank before the first patch; empty once carried or once planting starts.
+	private final List<GuidedStop> remaining = new ArrayList<>();
+	// Bushes and cacti picked before this run. They leave the set once seen with produce again.
+	private final Set<String> pickedEarlier = new HashSet<>();
+	// Items to collect from the bank before the first patch; empty once collected or once planting starts.
 	private List<Map<Integer, Integer>> pickups = List.of();
+	// The same for the current stop, when it is a compost bin.
+	private List<Map<Integer, Integer>> binPickups = List.of();
+	// What the player carried when they opened the bank, or null while it is closed.
+	private Map<Integer, Integer> carriedAtBank;
 	private GuidedRunPlan plan;
-	private long checkedTimers;
+	private long checkedProgress;
 	private long checkedLoadout;
+	private boolean diving;
 	private volatile Status status = Status.IDLE;
 
 	@Inject
 	private GuidedFarmRun(Client client, EventBus eventBus, PluginManager pluginManager,
 		FarmingPatchAdvisorConfig config, FarmRunFilterState filter, FarmRouteManager routes,
-		PatchTimerManager timers, FarmingLoadout loadout)
+		PatchTimerManager timers, CompostBinManager compostBins, FarmingLoadout loadout)
 	{
 		this.client = client;
 		this.eventBus = eventBus;
@@ -57,40 +70,50 @@ final class GuidedFarmRun
 		this.filter = filter;
 		this.routes = routes;
 		this.timers = timers;
+		this.compostBins = compostBins;
 		this.loadout = loadout;
 	}
 
 	Status status() { return status; }
 
-	static boolean supports(FarmRunFilter run)
-	{
-		return run == FarmRunFilter.HERB || run == FarmRunFilter.FRUIT_TREE_CALQUAT;
-	}
-
 	void start()
 	{
-		FarmRunFilter run = filter.getSelected();
-		if (status.active || !supports(run)) { return; }
+		if (status.active) { return; }
 		if (!isShortestPathActive())
 		{
 			status = new Status(false, "Shortest Path plugin needed",
 				"Install or enable it first", List.of());
 			return;
 		}
-		plan = GuidedRunPlan.create(routes.activePatches(run), new ClientProgress(),
-			timers.getTimers(), Instant.now());
+		FarmRunFilter run = filter.getSelected();
+		List<FarmRunPatch> patches = run.isCompostOnly() ? List.of() : routes.activePatches(run);
+		List<CompostBinLocation> bins = run.includesCompost(config.includeCompostBinsInFarmRuns())
+			? compostBins.enabledLocations() : List.of();
+		pickedEarlier.clear();
+		for (PatchTimer timer : timers.getTimers())
+		{
+			if (timer.isPicked()) { pickedEarlier.add(timer.key()); }
+		}
+		Instant now = Instant.now();
+		plan = GuidedRunPlan.create(GuidedStop.route(patches, bins, routes.isCustom(run)), new ClientProgress(),
+			crops(), compostBins::getState, now);
 		if (plan.stops.isEmpty())
 		{
-			status = idle("No patches to visit");
+			status = idle("Nothing to visit now");
 			return;
 		}
 		remaining.clear();
 		remaining.addAll(plan.stops);
-		pickups = loadout.bankPickups(plan.stops, routes.requirements(run, plan.stops), this::notedId);
-		showCurrentStop();
+		List<FarmRunPatch> visited = new ArrayList<>();
+		for (GuidedStop stop : plan.stops)
+		{
+			if (stop.patch != null) { visited.add(stop.patch); }
+		}
+		pickups = loadout.bankPickups(plan.plantings(crops(), now), routes.requirements(run, visited), this::notedId);
+		beginStop();
 	}
 
-	/** Leaves the current patch for this run without marking it done. */
+	/** Leaves the current stop for this run without marking it done. */
 	void skip()
 	{
 		if (status.active) { advance(); }
@@ -111,48 +134,54 @@ final class GuidedFarmRun
 	void onGameTick()
 	{
 		if (!status.active) { return; }
-		FarmRunPatch current = remaining.get(0);
-		if (!PatchLocationSelection.isEnabled(config, current.getLocation()))
+		GuidedStop current = remaining.get(0);
+		if (!isEnabled(current))
 		{
 			advance();
 			return;
 		}
-		long timerRevision = timers.revision();
-		if (timerRevision != checkedTimers)
+		long progress = progressRevision();
+		if (progress != checkedProgress)
 		{
-			checkedTimers = timerRevision;
-			if (GuidedRunPlan.isGrowing(timers.getTimers(), current, Instant.now()))
+			checkedProgress = progress;
+			forgetRegrownPicks();
+			if (isDone(current, Instant.now()))
 			{
-				pickups = List.of();
+				if (current.patch != null) { pickups = List.of(); }
 				advance();
 				return;
 			}
 		}
-		long loadoutRevision = loadout.loadoutRevision();
-		if (!pickups.isEmpty() && loadoutRevision != checkedLoadout)
+		if ((!pickups.isEmpty() || !binPickups.isEmpty()) && hasFinishedBanking())
 		{
-			checkedLoadout = loadoutRevision;
-			if (loadout.carriesAll(pickups))
-			{
-				// Drop the bank stop, or using up a teleport on the way would route back to it.
-				pickups = List.of();
-				showCurrentStop();
-			}
+			// Drop the bank stop, or using up a teleport on the way would route back to it.
+			pickups = List.of();
+			binPickups = List.of();
+			carriedAtBank = null;
+			showCurrentStop();
 		}
+		else if (isDiving() != diving) { showCurrentStop(); }
 	}
 
 	private void advance()
 	{
 		remaining.remove(0);
-		// Patches can be planted out of order, or their location turned off, during the run.
+		// Stops can be finished out of order, or turned off, during the run.
 		Instant now = Instant.now();
-		remaining.removeIf(patch -> !PatchLocationSelection.isEnabled(config, patch.getLocation())
-			|| GuidedRunPlan.isGrowing(timers.getTimers(), patch, now));
+		remaining.removeIf(stop -> !isEnabled(stop) || isDone(stop, now));
 		if (remaining.isEmpty())
 		{
 			finish(idle("Run finished"));
 			return;
 		}
+		beginStop();
+	}
+
+	private void beginStop()
+	{
+		GuidedStop current = remaining.get(0);
+		binPickups = current.bin == null ? List.of() : loadout.binPickups(current.bin);
+		carriedAtBank = null;
 		showCurrentStop();
 	}
 
@@ -160,20 +189,91 @@ final class GuidedFarmRun
 	{
 		remaining.clear();
 		pickups = List.of();
+		binPickups = List.of();
 		status = result;
 		eventBus.post(new PluginMessage(SHORTEST_PATH_NAMESPACE, "clear", new HashMap<>()));
 	}
 
 	private void showCurrentStop()
 	{
-		FarmRunPatch current = remaining.get(0);
-		checkedTimers = timers.revision();
+		GuidedStop current = remaining.get(0);
+		checkedProgress = progressRevision();
 		checkedLoadout = loadout.loadoutRevision();
+		diving = isDiving();
+		GuidedPatch patch = current.patch == null ? null : GuidedPatch.find(current.patch);
+		WorldPoint tile = patch == null ? current.bin.getTile() : patch.getTile();
+		String summary = plan.skippedSummary();
+		boolean underwater = patch != null && patch.getDiveSpot() != null;
+		if (underwater && !diving)
+		{
+			tile = patch.getDiveSpot();
+			summary = "Dive from the rowboat";
+		}
+		else if (diving && !underwater) { summary = "Leave the water to continue"; }
 		int total = plan.stops.size();
-		status = new Status(true, "Stop " + (total - remaining.size() + 1) + "/" + total + ": "
-			+ plan.stopName(current), plan.skippedSummary(), plan.skippedDetails());
-		eventBus.post(new PluginMessage(SHORTEST_PATH_NAMESPACE, "path",
-			pathMessage(GuidedPatch.find(current).getTile(), pickups)));
+		// Two lines, because the longest names fill the side panel.
+		status = new Status(true, "<html>Stop " + (total - remaining.size() + 1) + "/" + total + "<br>"
+			+ plan.stopName(current) + "</html>", summary, plan.skippedDetails());
+		eventBus.post(new PluginMessage(SHORTEST_PATH_NAMESPACE, "path", pathMessage(tile, allPickups())));
+	}
+
+	/** Everything is carried, or the bank was closed after taking what the player wants or has room for. */
+	private boolean hasFinishedBanking()
+	{
+		Widget bank = client.getWidget(InterfaceID.Bankmain.UNIVERSE);
+		boolean open = bank != null && !bank.isHidden();
+		if (open && carriedAtBank == null) { carriedAtBank = loadout.inventory(); }
+		else if (!open && carriedAtBank != null)
+		{
+			boolean changed = !carriedAtBank.equals(loadout.inventory());
+			carriedAtBank = null;
+			if (changed) { return true; }
+		}
+		long revision = loadout.loadoutRevision();
+		if (revision == checkedLoadout) { return false; }
+		checkedLoadout = revision;
+		return loadout.carriesAll(allPickups());
+	}
+
+	private List<Map<Integer, Integer>> allPickups()
+	{
+		List<Map<Integer, Integer>> all = new ArrayList<>(pickups);
+		all.addAll(binPickups);
+		return all;
+	}
+
+	private boolean isEnabled(GuidedStop stop)
+	{
+		return stop.patch == null ? config.enableCompostBins() && stop.bin.isEnabled(config)
+			: PatchLocationSelection.isEnabled(config, stop.location());
+	}
+
+	private boolean isDone(GuidedStop stop, Instant now)
+	{
+		return stop.patch == null ? GuidedRunPlan.isComposting(compostBins.getState(stop.bin), now)
+			: crops().isDone(stop.patch, now);
+	}
+
+	private void forgetRegrownPicks()
+	{
+		if (pickedEarlier.isEmpty()) { return; }
+		Set<String> picked = new HashSet<>();
+		for (PatchTimer timer : timers.getTimers())
+		{
+			if (timer.isPicked()) { picked.add(timer.key()); }
+		}
+		pickedEarlier.retainAll(picked);
+	}
+
+	private GuidedRunPlan.Crops crops() { return new GuidedRunPlan.Crops(timers.getTimers(), pickedEarlier); }
+
+	// Both only ever increase, so the sum changes whenever either does.
+	private long progressRevision() { return timers.revision() + compostBins.revision(); }
+
+	private boolean isDiving()
+	{
+		Player player = client.getLocalPlayer();
+		return player != null && GuidedPatch.isDiving(player.getWorldLocation());
 	}
 
 	private Status idle(String title)
@@ -213,6 +313,7 @@ final class GuidedFarmRun
 		@Override public boolean isFinished(Quest quest) { return quest.getState(client) == QuestState.FINISHED; }
 		@Override public boolean isVarbitSet(int varbit) { return client.getVarbitValue(varbit) > 0; }
 		@Override public int farmingLevel() { return client.getRealSkillLevel(Skill.FARMING); }
+		@Override public int sailingLevel() { return client.getRealSkillLevel(Skill.SAILING); }
 	}
 
 	/** Immutable, so the side panel can read it from the event dispatch thread. */

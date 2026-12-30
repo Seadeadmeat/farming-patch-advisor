@@ -1,5 +1,20 @@
 # Version history
 
+## V1.18 — Guided runs for everything
+
+- Guide every farm run: allotments and flowers, trees, hardwoods, hops, bushes, cacti,
+  specialty patches, **Tree + Fruit Tree**, **Compost Run** and **All**.
+- Check the quest, diary, Farming level and Sailing level each new location needs, and
+  the number of spirit trees the character may plant.
+- Finish a stop only when every patch of that type there is growing. Bushes and cacti
+  finish once picked, spirit trees once checked, and compost bins once closed.
+- Visit each location once on built-in routes. Custom routes keep their order.
+- Leave out seeds and payments for bushes, cacti and trees that are already planted. Add
+  diving equipment for seaweed and coral, a gardening trowel and saltpetre for grapevines,
+  and each compost bin's supplies.
+- Continue from the bank once it is closed after taking items, so a run that needs more
+  than one inventory no longer leads back to it.
+
 ## V1.17 — Guided farm runs
 
 - Add **Start guided run** to the side panel for **Herb Run** and **Fruit Tree &

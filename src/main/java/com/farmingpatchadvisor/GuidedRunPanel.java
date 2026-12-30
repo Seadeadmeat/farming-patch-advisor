@@ -54,15 +54,14 @@ final class GuidedRunPanel extends JPanel
 		add(summary);
 		add(Box.createVerticalStrut(4));
 		add(controls);
-		update(GuidedFarmRun.Status.IDLE, false, false);
+		update(GuidedFarmRun.Status.IDLE, false);
 	}
 
-	void update(GuidedFarmRun.Status status, boolean supportedRun, boolean loggedIn)
+	void update(GuidedFarmRun.Status status, boolean loggedIn)
 	{
-		start.setEnabled(supportedRun && loggedIn);
-		start.setToolTipText(!supportedRun ? "Choose Herb Run or Fruit Tree & Calquat Run to use a guided run"
-			: !loggedIn ? "Log in to start a guided run"
-			: "Follow a Shortest Path route to each unlocked patch. Open your bank first to include item pickups.");
+		start.setEnabled(loggedIn);
+		start.setToolTipText(!loggedIn ? "Log in to start a guided run"
+			: "Follow a Shortest Path route through the selected farm run. Open your bank first to include item pickups.");
 		if (status == shown) { return; }
 		shown = status;
 		start.setVisible(!status.active);
