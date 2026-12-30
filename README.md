@@ -1,6 +1,6 @@
 # Farming Patch Advisor
 
-Current version: **V1.18**. See [version history](CHANGELOG.md).
+Current version: **V1.19**. See [version history](CHANGELOG.md).
 
 ### Guided farm runs
 

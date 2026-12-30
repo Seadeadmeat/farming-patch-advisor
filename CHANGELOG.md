@@ -1,5 +1,10 @@
 # Version history
 
+## V1.19 — Shortest Path reminder
+
+- Show a brief message below **Start guided run** when Shortest Path is not installed or
+  is turned off, saying which one to fix.
+
 ## V1.18 — Guided runs for everything
 
 - Guide every farm run: allotments and flowers, trees, hardwoods, hops, bushes, cacti,

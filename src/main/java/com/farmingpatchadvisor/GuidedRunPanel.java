@@ -23,6 +23,7 @@ final class GuidedRunPanel extends JPanel
 	private final JLabel title = new JLabel();
 	private final JLabel summary = new JLabel();
 	private final JPanel controls = new JPanel(new GridLayout(1, 3, 4, 0));
+	private final Toast toast = new Toast(start);
 	private GuidedFarmRun.Status shown;
 
 	GuidedRunPanel(Consumer<AbstractButton> style, Runnable onStart, Runnable onPath, Runnable onSkip, Runnable onStop)
@@ -76,5 +77,14 @@ final class GuidedRunPanel extends JPanel
 		summary.setToolTipText(tooltip);
 		revalidate();
 		repaint();
+		if (status.toast.isEmpty()) { toast.hide(); }
+		else { toast.show(status.toast); }
+	}
+
+	@Override
+	public void removeNotify()
+	{
+		toast.hide();
+		super.removeNotify();
 	}
 }

@@ -276,6 +276,19 @@ public class GuidedFarmRunTest
 			.filter(p -> p.getFarmRunType() == FarmRunType.FRUIT_TREE_CALQUAT).collect(Collectors.toList());
 	}
 
+	@Test public void toastWrapsWithinThePanel() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() ->
+		{
+			java.awt.Dimension one = Toast.label("Short", 205).getPreferredSize();
+			java.awt.Dimension many = Toast.label("Guided runs need the Shortest Path plugin. "
+				+ "Install it from the Plugin Hub.", 205).getPreferredSize();
+			assertEquals(205, many.width);
+			assertTrue(many.height > one.height);
+			assertNotSame(GuidedFarmRun.Status.toast("again"), GuidedFarmRun.Status.toast("again"));
+		});
+	}
+
 	@Test public void panelSwapsStartForControls() throws Exception
 	{
 		SwingUtilities.invokeAndWait(() ->

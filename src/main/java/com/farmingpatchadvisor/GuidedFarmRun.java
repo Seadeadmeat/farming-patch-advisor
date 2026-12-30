@@ -79,10 +79,10 @@ final class GuidedFarmRun
 	void start()
 	{
 		if (status.active) { return; }
-		if (!isShortestPathActive())
+		String problem = shortestPathProblem();
+		if (!problem.isEmpty())
 		{
-			status = new Status(false, "Shortest Path plugin needed",
-				"Install or enable it first", List.of());
+			status = Status.toast(problem);
 			return;
 		}
 		FarmRunFilter run = filter.getSelected();
@@ -299,13 +299,18 @@ final class GuidedFarmRun
 		return data;
 	}
 
-	private boolean isShortestPathActive()
+	/** What to do before Shortest Path can draw a route, or an empty string. */
+	private String shortestPathProblem()
 	{
 		for (Plugin plugin : pluginManager.getPlugins())
 		{
-			if (SHORTEST_PATH_NAME.equals(plugin.getName()) && pluginManager.isPluginActive(plugin)) { return true; }
+			if (SHORTEST_PATH_NAME.equals(plugin.getName()))
+			{
+				return pluginManager.isPluginActive(plugin) ? ""
+					: "Shortest Path is turned off. Enable it in your plugin list to start a guided run.";
+			}
 		}
-		return false;
+		return "Guided runs need the Shortest Path plugin. Install it from the Plugin Hub.";
 	}
 
 	private final class ClientProgress implements GuidedPatch.PlayerProgress
@@ -325,9 +330,20 @@ final class GuidedFarmRun
 		final String title;
 		final String summary;
 		final List<String> details;
+		/** A message to show briefly, or an empty string. */
+		final String toast;
 
 		Status(boolean active, String title, String summary, List<String> details)
 		{
+			this(active, title, summary, details, "");
+		}
+
+		/** Always a new status, so every click shows its message. */
+		static Status toast(String message) { return new Status(false, "", "", List.of(), message); }
+
+		private Status(boolean active, String title, String summary, List<String> details, String toast)
+		{
+			this.toast = toast;
 			this.active = active;
 			this.title = title;
 			this.summary = summary;
