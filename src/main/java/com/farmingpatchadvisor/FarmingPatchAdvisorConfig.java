@@ -196,6 +196,18 @@ public interface FarmingPatchAdvisorConfig extends Config
 		return true;
 	}
 
+	// Shares a position with "Checklist tools", so it is listed directly below it.
+	@ConfigItem(
+		keyName = "needsSeedDibber",
+		name = "Seed dibber needed",
+		description = "Turn off if you can plant seeds by hand after barbarian training",
+		position = 8
+	)
+	default boolean needsSeedDibber()
+	{
+		return true;
+	}
+
 	@ConfigItem(
 		keyName = "checklistPayments",
 		name = "Checklist payments",

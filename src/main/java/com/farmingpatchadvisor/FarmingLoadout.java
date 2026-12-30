@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.IntUnaryOperator;
 import javax.inject.Inject;
 import javax.inject.Provider;
 import javax.inject.Singleton;
@@ -691,6 +692,145 @@ final class FarmingLoadout
 		return result;
 	}
 
+	/**
+	 * Supplies for a guided run that are still in the bank, as groups of interchangeable item ids and
+	 * the total to carry, for the patches it will plant. Never asks for more than the player has.
+	 * Empty until the bank has been opened.
+	 */
+	synchronized List<Map<Integer, Integer>> bankPickups(List<FarmRunPatch> plantings,
+		Map<RouteTeleport, Integer> teleports, IntUnaryOperator notedId)
+	{
+		List<Map<Integer, Integer>> pickups = new ArrayList<>();
+		Map<Integer, Integer> payments = new LinkedHashMap<>();
+		int compostable = 0;
+		Map<PatchType, Integer> counts = calculatePatchCounts(plantings);
+		for (Map.Entry<PatchType, Integer> type : counts.entrySet())
+		{
+			int patches = type.getValue();
+			if (type.getKey().usesCompost()) { compostable += patches; }
+			Crop crop = selectedOutsideSeedVault(type.getKey());
+			if (crop == null) { continue; }
+			addBankPickup(pickups, bankItems, this::carriedCount, patches * crop.getQuantity(), crop.getItemId());
+			if (config.checklistPayments())
+			{
+				for (ProtectionPayment payment : ProtectionPaymentCatalog.forCrop(crop))
+				{
+					payments.merge(payment.getItemId(), patches * payment.getQuantity(), Integer::sum);
+				}
+			}
+		}
+		payments.forEach((id, quantity) ->
+			addBankPayment(pickups, bankItems, this::carriedCount, quantity, id, notedId.applyAsInt(id)));
+		if (config.checklistTools())
+		{
+			for (ToolRequirement tool : requiredTools())
+			{
+				addBankPickup(pickups, bankItems, this::carriedCount, 1, tool.itemId);
+			}
+		}
+		if (config.includeCompost() && compostable > 0)
+		{
+			boolean bottomless = bankItems.getOrDefault(ItemID.BOTTOMLESS_COMPOST_BUCKET_FILLED, 0)
+				+ carriedCount(ItemID.BOTTOMLESS_COMPOST_BUCKET_FILLED) > 0;
+			addBankPickup(pickups, bankItems, this::carriedCount, bottomless ? 1 : compostable,
+				bottomless ? ItemID.BOTTOMLESS_COMPOST_BUCKET_FILLED : ItemID.BUCKET_ULTRACOMPOST);
+		}
+		addSpecialtyPickups(pickups, counts);
+		for (Map.Entry<RouteTeleport, Integer> teleport : teleports.entrySet())
+		{
+			addBankPickup(pickups, bankItems, this::carriedCount, teleport.getValue(), teleport.getKey().itemIds());
+		}
+		return List.copyOf(pickups);
+	}
+
+	private void addSpecialtyPickups(List<Map<Integer, Integer>> pickups, Map<PatchType, Integer> counts)
+	{
+		if (counts.containsKey(PatchType.SEAWEED) || counts.containsKey(PatchType.CORAL))
+		{
+			// The medallion replaces both pieces of diving equipment.
+			addBankPickup(pickups, bankItems, this::carriedCount, 1,
+				ItemID.HUNDRED_PIRATE_DIVING_HELMET, ItemID.MEDALLION_OF_THE_DEEP);
+			addBankPickup(pickups, bankItems, this::carriedCount, 1,
+				ItemID.HUNDRED_PIRATE_DIVING_BACKPACK, ItemID.MEDALLION_OF_THE_DEEP);
+		}
+		int grapevines = counts.getOrDefault(PatchType.GRAPEVINE, 0);
+		if (grapevines > 0)
+		{
+			addBankPickup(pickups, bankItems, this::carriedCount, 1, ItemID.GARDENING_TROWEL);
+			addBankPickup(pickups, bankItems, this::carriedCount, grapevines, ItemID.HOSIDIUS_SALTPETRE);
+		}
+	}
+
+	/** Supplies for a visit to one bin that are still in the bank. Each bin takes most of an inventory. */
+	synchronized List<Map<Integer, Integer>> binPickups(CompostBinLocation bin)
+	{
+		List<Map<Integer, Integer>> pickups = new ArrayList<>();
+		CompostSupplyPlan plan = CompostSupplyPlan.forVisit(bin, compostBinManager.getState(bin),
+			config.compostTarget(), Instant.now());
+		if (config.checklistCompostSupplies())
+		{
+			addBankPickup(pickups, bankItems, this::carriedCount, plan.getIngredientQuantity(),
+				config.compostTarget().getIngredientItemId());
+			addBankPickup(pickups, bankItems, this::carriedCount, plan.getVolcanicAshQuantity(),
+				ItemID.FOSSIL_VOLCANIC_ASH);
+			addBankPickup(pickups, bankItems, this::carriedCount, plan.getCompostPotionDoses(),
+				ItemID.SUPERCOMPOST_POTION_1, ItemID.SUPERCOMPOST_POTION_2, ItemID.SUPERCOMPOST_POTION_3,
+				ItemID.SUPERCOMPOST_POTION_4);
+		}
+		if (config.checklistCompostBuckets() && plan.getBucketQuantity() > 0)
+		{
+			int[] bottomless = {ItemID.BOTTOMLESS_COMPOST_BUCKET, ItemID.BOTTOMLESS_COMPOST_BUCKET_FILLED};
+			boolean owned = count(bottomless[0]) + count(bottomless[1]) > 0;
+			addBankPickup(pickups, bankItems, this::carriedCount, owned ? 1 : plan.getBucketQuantity(),
+				owned ? bottomless : new int[]{ItemID.BUCKET_EMPTY});
+		}
+		return List.copyOf(pickups);
+	}
+
+	/** Gardeners take noted payments, which a bank only holds unnoted, so either form can be carried. */
+	static void addBankPayment(List<Map<Integer, Integer>> pickups, Map<Integer, Integer> bank,
+		IntUnaryOperator carried, int needed, int itemId, int notedId)
+	{
+		int target = Math.min(needed, carried.applyAsInt(itemId) + bank.getOrDefault(itemId, 0));
+		int notes = notedId < 0 ? 0 : carried.applyAsInt(notedId);
+		if (target <= Math.max(carried.applyAsInt(itemId), notes)) { return; }
+		pickups.add(notedId < 0 ? Map.of(itemId, target) : Map.of(itemId, target, notedId, target));
+	}
+
+	static void addBankPickup(List<Map<Integer, Integer>> pickups, Map<Integer, Integer> bank,
+		IntUnaryOperator carried, int needed, int... itemIds)
+	{
+		int mostCarried = 0;
+		int mostOwned = 0;
+		for (int id : itemIds)
+		{
+			mostCarried = Math.max(mostCarried, carried.applyAsInt(id));
+			mostOwned = Math.max(mostOwned, carried.applyAsInt(id) + bank.getOrDefault(id, 0));
+		}
+		int target = Math.min(needed, mostOwned);
+		if (target <= mostCarried) { return; }
+		Map<Integer, Integer> group = new HashMap<>();
+		for (int id : itemIds)
+		{
+			if (carried.applyAsInt(id) + bank.getOrDefault(id, 0) >= target) { group.put(id, target); }
+		}
+		pickups.add(Map.copyOf(group));
+	}
+
+	synchronized boolean carriesAll(List<Map<Integer, Integer>> pickups)
+	{
+		for (Map<Integer, Integer> group : pickups)
+		{
+			if (group.entrySet().stream().noneMatch(item -> carriedCount(item.getKey()) >= item.getValue()))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	synchronized Map<Integer, Integer> inventory() { return Map.copyOf(inventoryItems); }
+
 	synchronized Set<Integer> teleportItemIds()
 	{
 		Set<Integer> ids = new HashSet<>();
@@ -1037,7 +1177,7 @@ final class FarmingLoadout
 		}
 		tools.add(new ToolRequirement("Rake", ItemID.RAKE));
 		tools.add(new ToolRequirement("Spade", ItemID.SPADE));
-		if (patchCounts.keySet().stream().anyMatch(PatchType::usesDibber))
+		if (needsDibber(config, patchCounts.keySet()))
 		{
 			tools.add(new ToolRequirement("Seed dibber", ItemID.DIBBER));
 		}
@@ -1055,6 +1195,11 @@ final class FarmingLoadout
 			}
 		}
 		return tools;
+	}
+
+	static boolean needsDibber(FarmingPatchAdvisorConfig config, Set<PatchType> patchTypes)
+	{
+		return config.needsSeedDibber() && patchTypes.stream().anyMatch(PatchType::usesDibber);
 	}
 
 	private int bestOwnedWateringCan()

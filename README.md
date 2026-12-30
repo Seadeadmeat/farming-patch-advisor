@@ -1,6 +1,68 @@
 # Farming Patch Advisor
 
-Current version: **V1.16.1**. See [version history](CHANGELOG.md).
+Current version: **V1.19**. See [version history](CHANGELOG.md).
+
+### Guided farm runs
+
+Needs the [Shortest Path](https://runelite.net/plugin-hub/show/shortest-path) plugin
+from the Plugin Hub. Choose any farm run, open your bank once, then select **Start guided
+run**. Shortest Path draws the way to the first stop of your active route. When that stop
+is done, the path moves to the next one.
+
+| Stop | Done when |
+| --- | --- |
+| Most patches | Every patch of that type there is planted and growing |
+| Bushes and cacti | Picked during the run, or replanted |
+| Spirit trees | Planted, or checked once grown |
+| Compost bins | Filled and closed |
+
+If supplies on your checklist are still in the bank, the first path goes through a bank
+and shows what to withdraw. It continues to the patch once you carry everything, or once
+you take some items and close the bank. Compost bin supplies are collected one bin at a
+time because each bin fills most of an inventory. Gardener payments can be withdrawn as
+notes.
+
+Built-in routes visit all the chosen patches at a location together. A custom route keeps
+your order.
+
+Only places your character can use are visited:
+
+| Location | Needs |
+| --- | --- |
+| Morytania | Priest in Peril |
+| Troll Stronghold | My Arm's Big Adventure |
+| Harmony Island allotment | The Great Brain Robbery |
+| Harmony Island herb patch | Elite Morytania Diary, with the reward claimed |
+| Weiss | Making Friends with My Arm |
+| Prifddinas | Song of the Elves |
+| Lletya | Mourning's End Part I |
+| Etceteria | The Fremennik Trials |
+| Civitas illa Fortis, Aldarin, Auburnvale, Kastori | Children of the Sun |
+| Avium Savannah | The Ribbiting Tale of a Lily Pad Labour Dispute |
+| Fossil Island, Seaweed | Bone Voyage |
+| Great Conch | Troubled Tortugans |
+| Anglers' Retreat | 51 Sailing |
+| Farming Guild allotments, flower, bush, cactus, compost bin | 45 Farming |
+| Farming Guild herb, tree, anima, Hespori | 65 Farming |
+| Farming Guild fruit tree, celastrus, redwood, spirit tree | 85 Farming |
+
+Locations not listed need no unlock. Every patch also needs the level to plant something
+there. Spirit trees stop at the number your level lets you plant: one at 83, two at 88,
+three at 93, four at 96 and no limit at 99.
+
+Locations turned off under **Patch locations** and patches that are still growing are
+skipped. Hover over the run status to see why each stop was left out. A patch with no
+timer is visited because it may be empty. If it turns out to be growing, inspect it or
+select **Skip**. **Show path** redraws the path if you cleared or replaced it.
+
+Shortest Path chooses the travel method from its own settings, so it may not use the
+teleport saved in your route. A few places need more from you:
+
+- **Seaweed:** Shortest Path cannot route underwater from land. The path leads to the
+  rowboat north of Fossil Island, then to the patches after you dive.
+- **Anglers' Retreat:** Shortest Path only knows the rowboat from Corsair Cove. Sail there
+  yourself if you have not built it.
+- **Entrana:** leave weapons and armour behind.
 
 ### Compost runs
 
@@ -63,7 +125,7 @@ All things Farming in one place: plan and track every farming patch, Farming Gui
 - Highlights recommended seeds and saplings in the bank, inventory, and Farming Guild seed vault.
 - Selects either the highest available crop or the highest crop unlocked by the player's Farming level.
 - Provides a crop override dropdown for every patch category, allowing choices such as Ranarr instead of the automatic herb recommendation.
-- Highlights the standard planting kit (rake, seed dibber, spade, and optionally ultracompost) in blue.
+- Highlights the standard planting kit (rake, seed dibber, spade, and optionally ultracompost) in blue. Turn off **Seed dibber needed** if you can plant by hand after barbarian training.
 - Starts a persistent per-patch countdown when a seed or sapling is used on a patch. The movable timer overlay pulses red when a crop is ready and clears harvested patches.
 - Adds a Farm Run side panel with patch location, patch type, planted crop, planting time, growth stage, and live countdown, grouped into efficient run categories.
 - Inspecting an already-planted patch reads its `x/x` growth stage and creates a conservative maximum-time estimate for that stage. A timer captured at planting always takes precedence.

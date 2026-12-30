@@ -53,6 +53,8 @@ final class FarmingPatchPanel extends PluginPanel
 	private final JComboBox<FarmRunFilter> runFilter = new JComboBox<>(FarmRunFilter.values());
 	private final JToggleButton checklistToggle = new JToggleButton();
 	private final JButton editRoute = new JButton("Route");
+	private final GuidedFarmRun guidedRun;
+	private final GuidedRunPanel guidedRunPanel;
 	private final JPanel patches = new JPanel();
 	private final FarmChecklistPanel checklistPanel = new FarmChecklistPanel();
 	private final BenchmarkProbe.Dashboard benchmarkDashboard;
@@ -82,7 +84,7 @@ final class FarmingPatchPanel extends PluginPanel
 	private FarmingPatchPanel(PatchTimerManager timerManager, FarmingPatchAdvisorConfig config,
 		ConfigManager configManager, FarmingContractManager contractManager, FarmingLoadout farmingLoadout,
 		FarmRunFilterState runFilterState, FarmRouteManager routes, CompostBinManager compostBinManager,
-		ClientThread clientThread, CharacterSession session)
+		ClientThread clientThread, CharacterSession session, GuidedFarmRun guidedRun)
 	{
 		super(false);
 		this.timerManager = timerManager;
@@ -95,6 +97,7 @@ final class FarmingPatchPanel extends PluginPanel
 		this.compostBinManager = compostBinManager;
 		this.clientThread = clientThread;
 		this.session = session;
+		this.guidedRun = guidedRun;
 		setLayout(new BorderLayout());
 		setBackground(ColorScheme.DARK_GRAY_COLOR);
 		setBorder(BorderFactory.createLineBorder(ColorScheme.BORDER_COLOR));
@@ -155,6 +158,14 @@ final class FarmingPatchPanel extends PluginPanel
 		});
 		actions.add(clear);
 		header.add(actions);
+		header.add(Box.createVerticalStrut(6));
+		guidedRunPanel = new GuidedRunPanel(button ->
+		{
+			styleButton(button);
+			styleCompactButton(button);
+		}, () -> guide(guidedRun::start), () -> guide(guidedRun::showPath),
+			() -> guide(guidedRun::skip), () -> guide(guidedRun::stop));
+		header.add(guidedRunPanel);
 		add(header, BorderLayout.NORTH);
 
 		patches.setLayout(new BoxLayout(patches, BoxLayout.Y_AXIS));
@@ -337,9 +348,25 @@ final class FarmingPatchPanel extends PluginPanel
 		}
 	}
 
+	private void guide(Runnable action)
+	{
+		runForSession(session.current(), () ->
+		{
+			action.run();
+			onEdt(this::updateGuidedRun);
+		});
+	}
+
+	private void updateGuidedRun()
+	{
+		guidedRunPanel.update(guidedRun.status(),
+			session.accepts(session.current(), configManager.getRSProfileKey()));
+	}
+
 	private void refreshPanelMeasured()
 	{
 		if (!running || !isShowing()) { return; }
+		updateGuidedRun();
 		if (refreshState.pending() || renderedSession != session.current()
 			|| renderedTimerRevision != timerManager.revision()
 			|| renderedCompostRevision != compostBinManager.revision()
@@ -574,6 +601,7 @@ final class FarmingPatchPanel extends PluginPanel
 			if (!updatingRunFilter)
 			{
 				runFilterState.setSelected((FarmRunFilter) runFilter.getSelectedItem());
+				updateGuidedRun();
 				rebuild();
 			}
 		});

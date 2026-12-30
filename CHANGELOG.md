@@ -1,5 +1,41 @@
 # Version history
 
+## V1.19 — Shortest Path reminder
+
+- Show a brief message below **Start guided run** when Shortest Path is not installed or
+  is turned off, saying which one to fix.
+
+## V1.18 — Guided runs for everything
+
+- Guide every farm run: allotments and flowers, trees, hardwoods, hops, bushes, cacti,
+  specialty patches, **Tree + Fruit Tree**, **Compost Run** and **All**.
+- Check the quest, diary, Farming level and Sailing level each new location needs, and
+  the number of spirit trees the character may plant.
+- Finish a stop only when every patch of that type there is growing. Bushes and cacti
+  finish once picked, spirit trees once checked, and compost bins once closed.
+- Visit each location once on built-in routes. Custom routes keep their order.
+- Leave out seeds and payments for bushes, cacti and trees that are already planted. Add
+  diving equipment for seaweed and coral, a gardening trowel and saltpetre for grapevines,
+  and each compost bin's supplies.
+- Continue from the bank once it is closed after taking items, so a run that needs more
+  than one inventory no longer leads back to it.
+
+## V1.17 — Guided farm runs
+
+- Add **Start guided run** to the side panel for **Herb Run** and **Fruit Tree &
+  Calquat Run**. It uses the Shortest Path plugin to draw a path to each patch on the
+  active route in turn, and moves on once the patch is planted. **Show path**,
+  **Skip** and **Stop** control the run.
+- Visit only patches the character can reach and plant, based on completed quests, the
+  Elite Morytania Diary and Farming level. Locations turned off under **Patch locations**
+  and patches that are still growing are skipped too. The panel lists what was
+  skipped and why.
+- Route through a bank first when seeds, saplings, gardener payments, tools, compost
+  or chosen teleports for the run are still in the bank.
+- Add a **Seed dibber needed** setting. Turn it off if you can plant by hand after
+  barbarian training, and the dibber is left out of checklists, highlights, the bank
+  filter and guided runs.
+
 ## V1.16.1 — Checklist progress
 
 - Count harvest-ready herb patches toward the next planting on the active route.

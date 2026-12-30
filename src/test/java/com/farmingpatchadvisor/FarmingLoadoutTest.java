@@ -3,9 +3,11 @@ package com.farmingpatchadvisor;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import net.runelite.api.coords.WorldPoint;
 import org.junit.Test;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.assertEquals;
 
@@ -72,6 +74,18 @@ public class FarmingLoadoutTest
 	{
 		FarmingLoadout.RunProgress progress = FarmingLoadout.buildRunProgress(List.of(), List.of(), List.of(), Instant.EPOCH);
 		assertEquals(1, FarmingLoadout.remainingCompostQuantity(Map.of(PatchType.HERB, 1, PatchType.ANIMA, 1), progress, null));
+	}
+
+	@Test public void seedDibberCanBeTurnedOffForBarbarianPlanting()
+	{
+		FarmingPatchAdvisorConfig defaults = new FarmingPatchAdvisorConfig() { };
+		FarmingPatchAdvisorConfig byHand = new FarmingPatchAdvisorConfig()
+		{
+			@Override public boolean needsSeedDibber() { return false; }
+		};
+		assertTrue(FarmingLoadout.needsDibber(defaults, Set.of(PatchType.HERB)));
+		assertFalse(FarmingLoadout.needsDibber(defaults, Set.of(PatchType.TREE)));
+		assertFalse(FarmingLoadout.needsDibber(byHand, Set.of(PatchType.HERB)));
 	}
 
 	private static FarmRunPatch herb(String location) { return new FarmRunPatch(location, "", PatchType.HERB); }
