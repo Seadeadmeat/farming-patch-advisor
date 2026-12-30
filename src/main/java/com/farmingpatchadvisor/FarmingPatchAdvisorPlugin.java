@@ -127,6 +127,9 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 	@Inject
 	private FarmingContractManager contractManager;
 
+	@Inject
+	private GuidedFarmRun guidedRun;
+
 	private NavigationButton navigationButton;
 
 	private final Set<GameObject> patchObjects = new HashSet<>();
@@ -306,6 +309,7 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 		{
 			timerManager.onPatchObjectSpawned(object);
 		}
+		guidedRun.onGameTick();
 	}
 
 	@Subscribe
@@ -367,6 +371,7 @@ public class FarmingPatchAdvisorPlugin extends Plugin
 	private void clearCharacterData()
 	{
 		session.replace(null);
+		guidedRun.stop();
 		bankChecklistFilter.resetForCharacter();
 		clearScene();
 		farmingLoadout.clearStorageSnapshots();

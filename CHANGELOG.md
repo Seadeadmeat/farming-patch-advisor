@@ -1,5 +1,21 @@
 # Version history
 
+## V1.17 — Guided farm runs
+
+- Add **Start guided run** to the side panel for **Herb Run** and **Fruit Tree &
+  Calquat Run**. It uses the Shortest Path plugin to draw a path to each patch on the
+  active route in turn, and moves on once the patch is planted. **Show path**,
+  **Skip** and **Stop** control the run.
+- Visit only patches the character can reach and plant, based on completed quests, the
+  Elite Morytania Diary and Farming level. Locations turned off under **Patch locations**
+  and patches that are still growing are skipped too. The panel lists what was
+  skipped and why.
+- Route through a bank first when seeds, saplings, gardener payments, tools, compost
+  or chosen teleports for the run are still in the bank.
+- Add a **Seed dibber needed** setting. Turn it off if you can plant by hand after
+  barbarian training, and the dibber is left out of checklists, highlights, the bank
+  filter and guided runs.
+
 ## V1.16.1 — Checklist progress
 
 - Count harvest-ready herb patches toward the next planting on the active route.

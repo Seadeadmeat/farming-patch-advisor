@@ -28,7 +28,7 @@ dependencies {
 }
 
 group = 'com.farmingpatchadvisor'
-version = '1.16.1'
+version = '1.17'
 
 tasks.withType(JavaCompile).configureEach {
 	options.encoding = 'UTF-8'
@@ -40,6 +40,11 @@ tasks.register('run', JavaExec) {
 	mainClass = pluginMainClass
 
 	jvmArgs "-ea"
+	// Java 17 blocks the macOS window classes RuneLite uses; its own launcher passes these too.
+	if (System.getProperty('os.name').startsWith('Mac')) {
+		jvmArgs '--add-opens=java.desktop/com.apple.eawt=ALL-UNNAMED',
+			'--add-opens=java.base/java.net=ALL-UNNAMED', '--add-opens=java.base/java.io=ALL-UNNAMED'
+	}
 	systemProperty 'fpa.version', project.version.toString()
 	systemProperty 'fpa.benchmark', (project.hasProperty('benchmark') && ['', 'true'].contains(project.findProperty('benchmark').toString())).toString()
 	args "--developer-mode", "--debug"

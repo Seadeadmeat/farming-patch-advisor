@@ -1,6 +1,45 @@
 # Farming Patch Advisor
 
-Current version: **V1.16.1**. See [version history](CHANGELOG.md).
+Current version: **V1.17**. See [version history](CHANGELOG.md).
+
+### Guided farm runs
+
+Needs the [Shortest Path](https://runelite.net/plugin-hub/show/shortest-path) plugin
+from the Plugin Hub. Choose **Herb Run** or **Fruit Tree & Calquat Run**, open your
+bank once, then select **Start guided run**. Shortest Path draws the way to the first
+patch of your active route. When that patch is planted, the path moves to the next one.
+If supplies on your checklist are still in the bank, the first path goes through a bank
+and shows what to withdraw.
+
+Only patches your character can use are visited:
+
+| Herb patch | Needs |
+| --- | --- |
+| Morytania | Priest in Peril |
+| Troll Stronghold | My Arm's Big Adventure |
+| Harmony Island | Elite Morytania Diary, with the reward claimed |
+| Weiss | Making Friends with My Arm |
+| Farming Guild | 65 Farming |
+| Civitas illa Fortis | Children of the Sun |
+
+| Fruit tree or calquat patch | Needs |
+| --- | --- |
+| Lletya | Mourning's End Part I |
+| Farming Guild | 85 Farming |
+| Kastori | Children of the Sun |
+| Great Conch | Troubled Tortugans |
+| Any calquat patch | 72 Farming |
+
+Patches not listed need only the level to plant something there. Gardener payments can
+be withdrawn as notes.
+
+Locations turned off under **Patch locations** and patches that are still growing are
+skipped. Hover over the run status to see why each patch was left out. A patch with no
+timer is visited because it may be empty. If it turns out to be growing, inspect it or
+select **Skip**. **Show path** redraws the path if you cleared or replaced it.
+
+Shortest Path chooses the travel method from its own settings, so it may not use the
+teleport saved in your route. Other farm runs are not guided yet.
 
 ### Compost runs
 
@@ -63,7 +102,7 @@ All things Farming in one place: plan and track every farming patch, Farming Gui
 - Highlights recommended seeds and saplings in the bank, inventory, and Farming Guild seed vault.
 - Selects either the highest available crop or the highest crop unlocked by the player's Farming level.
 - Provides a crop override dropdown for every patch category, allowing choices such as Ranarr instead of the automatic herb recommendation.
-- Highlights the standard planting kit (rake, seed dibber, spade, and optionally ultracompost) in blue.
+- Highlights the standard planting kit (rake, seed dibber, spade, and optionally ultracompost) in blue. Turn off **Seed dibber needed** if you can plant by hand after barbarian training.
 - Starts a persistent per-patch countdown when a seed or sapling is used on a patch. The movable timer overlay pulses red when a crop is ready and clears harvested patches.
 - Adds a Farm Run side panel with patch location, patch type, planted crop, planting time, growth stage, and live countdown, grouped into efficient run categories.
 - Inspecting an already-planted patch reads its `x/x` growth stage and creates a conservative maximum-time estimate for that stage. A timer captured at planting always takes precedence.

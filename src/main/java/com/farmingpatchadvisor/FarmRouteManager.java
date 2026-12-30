@@ -293,11 +293,16 @@ final class FarmRouteManager
 	Map<RouteTeleport, Integer> requirements()
 	{
 		FarmRunFilter run = filter.getSelected();
+		return requirements(run, activePatches(run));
+	}
+
+	/** Teleports chosen for these stops of a run's active route. */
+	Map<RouteTeleport, Integer> requirements(FarmRunFilter run, List<FarmRunPatch> patches)
+	{
 		String profile = profile();
-		List<FarmRunPatch> active = activePatches(run, profile);
 		Map<String, RouteTeleport> choices = new LinkedHashMap<>();
-		for (FarmRunPatch patch : active) { choices.put(key(patch), teleport(profile, run, patch)); }
-		return requirements(active, choices);
+		for (FarmRunPatch patch : patches) { choices.put(key(patch), teleport(profile, run, patch)); }
+		return requirements(patches, choices);
 	}
 
 	static List<String> mergeOrder(List<String> visible, List<String> previous)
